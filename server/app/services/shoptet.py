@@ -87,6 +87,8 @@ class ExportItem:
     item_code: str
     item_name: str
     amount: int
+    # A sor értéke forintban, ha az export tartalmaz árat. None, ha nincs.
+    line_value: float | None = None
 
 
 @dataclass
@@ -105,6 +107,16 @@ class ExportOrder:
     def unit_count(self) -> int:
         """Összes mennyiség. 50 egyforma ellenállás = 50 darab."""
         return sum(item.amount for item in self.items)
+
+    @property
+    def value(self) -> float | None:
+        """A csomag értéke, ha az exportban van ár. Különben None.
+
+        Soha nem becslünk: ha nincs ár, a felület a költségoldalt mutatja,
+        nem talál ki bevételt.
+        """
+        ertekek = [item.line_value for item in self.items if item.line_value is not None]
+        return round(sum(ertekek), 2) if ertekek else None
 
 
 # --------------------------------------------------------------------------
@@ -183,6 +195,52 @@ def _parse_date(raw: str | None) -> datetime | None:
     return None
 
 
+def find_value_column(available: set[str]) -> str | None:
+    """Melyik oszlopból jön a csomag értéke.
+
+    Ha az ORDER_VALUE_COLUMN be van állítva, azt használjuk (és ha nincs az
+    exportban, akkor nincs ár – nem keresgélünk tovább a háta mögött).
+    Egyébként végigmegyünk az ismert Shoptet-oszlopneveken.
+    """
+    from ..config import ORDER_VALUE_COLUMN_CANDIDATES, settings
+
+    if settings.order_value_column:
+        return settings.order_value_column if settings.order_value_column in available else None
+    for jelolt in ORDER_VALUE_COLUMN_CANDIDATES:
+        if jelolt in available:
+            return jelolt
+    return None
+
+
+def _parse_money(raw: str | None) -> float | None:
+    """"1 234,56" / "1234.56" / "1 234 Ft" -> 1234.56. Hibásnál None."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    text = re.sub(r"[^0-9,.\-]", "", text)
+    if not text:
+        return None
+    # Magyar alak: a vessző a tizedesjel, a pont ezreselválasztó lehet.
+    if "," in text:
+        text = text.replace(".", "").replace(",", ".")
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _line_value(raw: str | None, amount: int) -> float | None:
+    """Az oszlop sorérték vagy egységár – a beállítás dönti el."""
+    from ..config import settings
+
+    ar = _parse_money(raw)
+    if ar is None:
+        return None
+    if settings.order_value_is_line_total:
+        return round(ar, 2)
+    return round(ar * max(amount, 0), 2)
+
+
 def _parse_amount(raw: str | None) -> int:
     text = (raw or "").strip().replace(",", ".").replace(" ", "")
     if not text:
@@ -215,8 +273,16 @@ def _parse_csv(text: str) -> list[ExportOrder]:
             + ". Ellenőrizd az export beállítását a Shoptetben."
         )
 
+    value_column = find_value_column(set(index))
+
     def cell(row: list[str], name: str) -> str:
         position = index[name]
+        return row[position].strip() if position < len(row) else ""
+
+    def value_cell(row: list[str]) -> str:
+        if value_column is None:
+            return ""
+        position = index[value_column]
         return row[position].strip() if position < len(row) else ""
 
     orders: dict[str, ExportOrder] = {}
@@ -240,11 +306,13 @@ def _parse_csv(text: str) -> list[ExportOrder]:
         item_code = cell(row, "itemcode")
         item_name = cell(row, "itemname")
         if (item_code or item_name) and is_product(item_code):
+            mennyiseg = _parse_amount(cell(row, "itemamount"))
             order.items.append(
                 ExportItem(
                     item_code=item_code,
                     item_name=item_name,
-                    amount=_parse_amount(cell(row, "itemamount")),
+                    amount=mennyiseg,
+                    line_value=_line_value(value_cell(row), mennyiseg),
                 )
             )
     return list(orders.values())
@@ -277,6 +345,8 @@ def _parse_xml(text: str) -> list[ExportOrder]:
                 return (candidate.text or "").strip()
         return ""
 
+    value_column = find_value_column(seen_names)
+
     def has_item_fields(element) -> bool:
         return any(
             _local_name(candidate.tag) in ("itemcode", "itemname") for candidate in element
@@ -306,11 +376,16 @@ def _parse_xml(text: str) -> list[ExportOrder]:
             item_code = child_text(item_element, "itemcode")
             item_name = child_text(item_element, "itemname")
             if (item_code or item_name) and is_product(item_code):
+                mennyiseg = _parse_amount(child_text(item_element, "itemamount"))
                 order.items.append(
                     ExportItem(
                         item_code=item_code,
                         item_name=item_name,
-                        amount=_parse_amount(child_text(item_element, "itemamount")),
+                        amount=mennyiseg,
+                        line_value=_line_value(
+                            child_text(item_element, value_column) if value_column else "",
+                            mennyiseg,
+                        ),
                     )
                 )
     return list(orders.values())

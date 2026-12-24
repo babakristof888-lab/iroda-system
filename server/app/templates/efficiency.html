@@ -136,6 +136,12 @@
           <th class="text-end">Tétel/óra</th>
           <th class="text-end">Darab/óra</th>
           <th class="text-end">Rend./óra/fő</th>
+          <th class="text-end" title="munkapont / óra – a három mérőszám súlyozott összege">Pont/óra</th>
+          {% if money_enabled %}
+          <th class="text-end">Költség</th>
+          <th class="text-end">Ft/csomag</th>
+          {% if summary.has_revenue %}<th class="text-end">Eredmény</th>{% endif %}
+          {% endif %}
         </tr>
       </thead>
       <tbody>
@@ -156,13 +162,44 @@
             {% if sor.kind == 'shared' %}{{ rate(sor.orders_per_hour_per_person, sor) }}
             {% else %}<span class="text-muted">—</span>{% endif %}
           </td>
+          <td class="text-end font-monospace fw-semibold">{{ rate(sor.points_per_hour, sor) }}</td>
+          {% if money_enabled %}
+          <td class="text-end">{{ sor.cost|ft }} Ft</td>
+          <td class="text-end">
+            {% if sor.cost_per_order is not none %}{{ sor.cost_per_order|ft }} Ft
+            {% else %}<span class="text-muted">—</span>{% endif %}
+          </td>
+          {% if summary.has_revenue %}
+          <td class="text-end fw-semibold {% if sor.profit is not none and sor.profit < 0 %}text-danger{% endif %}">
+            {% if sor.profit is not none %}{{ sor.profit|ft }} Ft
+            {% else %}<span class="text-muted">—</span>{% endif %}
+          </td>
+          {% endif %}
+          {% endif %}
         </tr>
         {% else %}
-        <tr><td colspan="9" class="text-muted">Ebben az időszakban nincs értékelhető adat.</td></tr>
+        <tr><td colspan="13" class="text-muted">Ebben az időszakban nincs értékelhető adat.</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+
+  <p class="small text-muted mt-3 mb-0">
+    <strong>Pont/óra</strong> a hatékonysági hányados: a három mérőszám súlyozott
+    összege óránként, jelenleg
+    {{ points_weights[0] }} pont csomagonként, {{ points_weights[1] }} tételenként,
+    {{ points_weights[2] }} darabonként. Egy csomag elindítása a legdrágább, egy új
+    terméksor közepesen, egy további darab ugyanabból alig kerül munkába. A súlyok
+    környezeti változóval hangolhatók.
+    {% if money_enabled %}
+    A <strong>költség</strong> a dolgozó saját órabére plusz {{ overhead|ft }} Ft/óra rezsi;
+    közös sornál mindenki ideje számít.
+    {% if not summary.has_revenue %}
+    Bevételt nem mutatunk, mert az export nem tartalmaz árat – állítsd be az
+    <code>ORDER_VALUE_COLUMN</code> változót az ár oszlopának nevével.
+    {% endif %}
+    {% endif %}
+  </p>
 
   {% if summary.extra %}
   <h6 class="text-muted mt-4">Külön kezelt időszakok</h6>
@@ -198,6 +235,98 @@
     </table>
   </div>
   {% endif %}
+</div>
+
+{# ---------- Műszakonkénti (napi) bontás ---------- #}
+<div class="card p-3 shadow-sm mb-4">
+  <h5 class="mb-1">Műszakonként</h5>
+  <p class="small text-muted">
+    Naponként, ugyanazzal a logikával. Egy időszak ahhoz a naphoz tartozik, amelyiken
+    lezárult, ezért a napok összege mindig kiadja a fenti összesítést.
+  </p>
+
+  {% for muszak in summary.shifts %}
+    {% if muszak.counted or muszak.extra %}
+    <details class="shift mb-2" {% if loop.first %}open{% endif %}>
+      <summary>
+        <strong>{{ muszak.local_date.isoformat() }}</strong>
+        <span class="text-muted small">
+          – {{ muszak.seconds|hours }}, {{ muszak.orders }} csomag
+          {% if money_enabled %}
+            · költség {{ muszak.cost|ft }} Ft
+            {% if muszak.profit is not none %}
+              · eredmény
+              <span class="{% if muszak.profit < 0 %}text-danger{% else %}text-success{% endif %}">
+                {{ muszak.profit|ft }} Ft
+              </span>
+            {% endif %}
+          {% endif %}
+        </span>
+      </summary>
+
+      <div class="table-responsive mt-2">
+        <table class="table table-sm align-middle mb-0">
+          <thead>
+            <tr>
+              <th>Ki</th><th class="text-end">Óra</th><th class="text-end">Csomag</th>
+              <th class="text-end">Tétel</th><th class="text-end">Darab</th>
+              <th class="text-end">Pont/óra</th>
+              {% if money_enabled %}
+              <th class="text-end">Költség</th>
+              <th class="text-end">Ft/csomag</th>
+              {% if muszak.revenue is not none %}<th class="text-end">Eredmény</th>{% endif %}
+              {% endif %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for sor in muszak.counted %}
+            <tr>
+              <td>
+                {{ sor.label }}
+                {% if sor.kind == 'shared' %}<span class="badge bg-info text-dark">közös</span>{% endif %}
+              </td>
+              <td class="text-end">{{ sor.seconds|hours }}</td>
+              <td class="text-end">{{ sor.orders }}</td>
+              <td class="text-end">{{ sor.items }}</td>
+              <td class="text-end">{{ sor.units }}</td>
+              <td class="text-end font-monospace fw-semibold">{{ rate(sor.points_per_hour, sor) }}</td>
+              {% if money_enabled %}
+              <td class="text-end">{{ sor.cost|ft }} Ft</td>
+              <td class="text-end">
+                {% if sor.cost_per_order is not none %}{{ sor.cost_per_order|ft }} Ft
+                {% else %}<span class="text-muted">—</span>{% endif %}
+              </td>
+              {% if muszak.revenue is not none %}
+              <td class="text-end fw-semibold {% if sor.profit is not none and sor.profit < 0 %}text-danger{% endif %}">
+                {% if sor.profit is not none %}{{ sor.profit|ft }} Ft{% else %}—{% endif %}
+              </td>
+              {% endif %}
+              {% endif %}
+            </tr>
+            {% endfor %}
+            {% for sor in muszak.extra %}
+            <tr class="auto-closed">
+              <td>{{ sor.label }}</td>
+              <td class="text-end">{{ sor.seconds|hours }}</td>
+              <td class="text-end">{{ sor.orders }}</td>
+              <td class="text-end">{{ sor.items }}</td>
+              <td class="text-end">{{ sor.units }}</td>
+              <td class="text-end text-muted">—</td>
+              {% if money_enabled %}
+              <td class="text-end text-muted">—</td>
+              <td class="text-end text-muted">—</td>
+              {% if muszak.revenue is not none %}<td class="text-end text-muted">—</td>{% endif %}
+              {% endif %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+    {% endif %}
+  {% else %}
+    <p class="text-muted mb-0">Nincs adat ebben az időszakban.</p>
+  {% endfor %}
 </div>
 
 {# ---------- Méret szerinti bontás ---------- #}
@@ -240,22 +369,92 @@
   </div>
 </div>
 
-{# ---------- Rendeléslisták soronként ---------- #}
+{# ---------- Soronkénti részletek ---------- #}
 <div class="card p-3 shadow-sm">
-  <h5 class="mb-3">Rendelések soronként</h5>
+  <h5 class="mb-1">Részletek soronként</h5>
+  <p class="small text-muted">Nyiss le egy sort: mely időszakokból áll, és mely csomagok tartoznak hozzá.</p>
+
   {% for sor in summary.rows %}
-    {% if sor.details %}
-    <details class="mb-2">
+    {% if sor.intervals %}
+    <details class="mb-3">
       <summary>
         <strong>{{ sor.label }}</strong>
-        <span class="text-muted small">– {{ sor.details|length }} rendelés</span>
+        <span class="text-muted small">
+          – {{ sor.seconds|hours }}, {{ sor.orders }} csomag, {{ sor.interval_count }} időszak
+          {% if money_enabled %} · költség {{ sor.cost|ft }} Ft{% endif %}
+        </span>
       </summary>
-      <div class="table-responsive mt-2">
+
+      {% if money_enabled %}
+      <div class="row g-2 mt-2 mb-3">
+        <div class="col-md-3">
+          <div class="border rounded p-2">
+            <div class="text-muted small">Ledolgozott idő</div>
+            <div class="fw-semibold">{{ sor.seconds|hours }}</div>
+          </div>
+        </div>
+        <div class="col-md-3">
+          <div class="border rounded p-2">
+            <div class="text-muted small">Költség (órabér + rezsi)</div>
+            <div class="fw-semibold">{{ sor.cost|ft }} Ft</div>
+          </div>
+        </div>
+        <div class="col-md-3">
+          <div class="border rounded p-2">
+            <div class="text-muted small">Egy csomag költsége</div>
+            <div class="fw-semibold">
+              {% if sor.cost_per_order is not none %}{{ sor.cost_per_order|ft }} Ft{% else %}—{% endif %}
+            </div>
+          </div>
+        </div>
+        <div class="col-md-3">
+          <div class="border rounded p-2">
+            {% if sor.has_revenue %}
+              <div class="text-muted small">Eredmény (bevétel − költség)</div>
+              <div class="fw-semibold {% if sor.profit < 0 %}text-danger{% else %}text-success{% endif %}">
+                {{ sor.profit|ft }} Ft
+              </div>
+              <div class="text-muted small">bevétel {{ sor.revenue_rounded|ft }} Ft</div>
+            {% else %}
+              <div class="text-muted small">Eredmény</div>
+              <div class="text-muted">nincs ár az exportban</div>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+      {% endif %}
+
+      <h6 class="text-muted small mt-3">Mely időszakokból áll</h6>
+      <div class="table-responsive">
+        <table class="table table-sm mb-0">
+          <thead>
+            <tr><th>Mettől</th><th>Meddig</th><th class="text-end">Idő</th>
+                <th class="text-end">Csomag</th>
+                {% if money_enabled %}<th class="text-end">Költség</th>{% endif %}</tr>
+          </thead>
+          <tbody>
+            {% for idoszak in sor.intervals %}
+            <tr>
+              <td class="font-monospace small">{{ idoszak.start|dt }}</td>
+              <td class="font-monospace small">{{ idoszak.end|dt("%H:%M:%S") }}</td>
+              <td class="text-end">{{ idoszak.seconds|hours }}</td>
+              <td class="text-end">{{ idoszak.orders|length }}</td>
+              {% if money_enabled %}<td class="text-end">{{ idoszak.cost|ft }} Ft</td>{% endif %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      {% if sor.details %}
+      <h6 class="text-muted small mt-3">Csomagok</h6>
+      <div class="table-responsive">
         <table class="table table-sm mb-0">
           <thead>
             <tr>
               <th>Rendelésszám</th><th>Melyik időszakban</th>
               <th class="text-end">Tétel</th><th class="text-end">Darab</th>
+              {% if sor.has_revenue %}<th class="text-end">Érték</th>{% endif %}
             </tr>
           </thead>
           <tbody>
@@ -270,15 +469,24 @@
               </td>
               <td class="text-end">{{ tetel.item_count }}</td>
               <td class="text-end">{{ tetel.unit_count }}</td>
+              {% if sor.has_revenue %}
+              <td class="text-end">
+                {% if tetel.order_value is not none %}{{ tetel.order_value|round|int|ft }} Ft
+                {% else %}<span class="text-muted">—</span>{% endif %}
+              </td>
+              {% endif %}
             </tr>
             {% endfor %}
           </tbody>
         </table>
       </div>
+      {% else %}
+      <p class="small text-muted mt-2 mb-0">Ebben az időszakban nem készült csomag.</p>
+      {% endif %}
     </details>
     {% endif %}
   {% else %}
-    <p class="text-muted mb-0">Még nincs csomagolt rendelés ebben az időszakban.</p>
+    <p class="text-muted mb-0">Még nincs adat ebben az időszakban.</p>
   {% endfor %}
 </div>
 {% else %}

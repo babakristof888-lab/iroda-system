@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
+import pytest
 from sqlalchemy import func, select
 
 from app.db import SessionLocal
@@ -20,6 +21,24 @@ from conftest import make_employee, punch_event
 from test_salary import make_session
 
 NAP = "2026-12-01"
+
+
+@pytest.fixture
+def allit_beallitas():
+    """A Settings fagyasztott dataclass, ezért object.__setattr__-rel írjuk."""
+    from app.config import settings
+
+    eredeti: list[tuple[str, object]] = []
+
+    def beallit(nev: str, ertek: object) -> None:
+        eredeti.append((nev, getattr(settings, nev)))
+        object.__setattr__(settings, nev, ertek)
+
+    try:
+        yield beallit
+    finally:
+        for nev, ertek in reversed(eredeti):
+            object.__setattr__(settings, nev, ertek)
 
 
 # --------------------------------------------------------------------------
@@ -634,3 +653,295 @@ def test_nyitott_munkamenet_latszik_a_fejlecben(admin):
     oldal = admin.get("/efficiency")
     assert "Jelenleg bent (1)" in oldal.text
     assert "Nimród" in oldal.text
+
+
+# --------------------------------------------------------------------------
+# Hatékonysági hányados (munkapont)
+# --------------------------------------------------------------------------
+def test_a_pontszam_a_harom_merőszam_sulyozott_osszege():
+    """A három mérőszám más nagyságrendű, ezért súlyozva adódik össze."""
+    from app.config import settings
+
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+
+    shop = Shop()
+    shop.add("A", f"{NAP}T09:00:00+01:00", tetel=1, darab=50)   # 1 tétel, 50 darab
+    shop.add("B", f"{NAP}T09:00:00+01:00", tetel=3, darab=6)
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("A").pack("B")
+    export_at(f"{NAP}T11:00:00+01:00", shop)  # 2 óra
+
+    sor = sorok()["Nimród"]
+    vart = (
+        2 * settings.points_per_order
+        + 4 * settings.points_per_item
+        + 56 * settings.points_per_unit
+    )
+    assert sor.orders == 2 and sor.items == 4 and sor.units == 56
+    assert sor.points == vart == 2 * 10 + 4 * 3 + 56
+    assert sor.points_per_hour == round(vart / 2, 2)
+
+
+def test_a_pontsulyok_allithatok(allit_beallitas):
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+
+    shop = Shop().add("A", f"{NAP}T09:00:00+01:00", tetel=2, darab=10)
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("A")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    # Csak a csomagok számítsanak, a tétel és a darab ne.
+    allit_beallitas("points_per_order", 1)
+    allit_beallitas("points_per_item", 0)
+    allit_beallitas("points_per_unit", 0)
+    assert sorok()["Nimród"].points == 1
+
+
+def test_kevés_adatnal_nincs_pont_per_ora():
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T12:00:00+01:00")
+
+    shop = Shop().add("A", f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("A")
+    export_at(f"{NAP}T09:30:00+01:00", shop)
+
+    sor = sorok()["Nimród"]
+    assert sor.points > 0
+    assert sor.points_per_hour is None  # 30 perc -> "kevés adat"
+
+
+# --------------------------------------------------------------------------
+# Pénz: költség, bevétel, eredmény
+# --------------------------------------------------------------------------
+def test_a_koltseg_az_orabér_es_a_rezsi_osszege(allit_beallitas):
+    """2000 Ft órabér + 1000 Ft rezsi = 3000 Ft/óra."""
+    from app.services import salary
+
+    allit_beallitas("overhead_huf_per_hour", 1000)
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    with SessionLocal() as db:
+        salary.add_rate(db, nimrod, 2000, date(2026, 1, 1))
+        db.commit()
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+
+    shop = Shop().add("A", f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("A")
+    export_at(f"{NAP}T11:00:00+01:00", shop)  # 2 óra
+
+    sor = sorok()["Nimród"]
+    assert sor.cost == 2 * 3000
+    assert sor.cost_per_order == 6000  # egyetlen csomag
+
+
+def test_kozos_sornal_mindenki_ideje_szamit(allit_beallitas):
+    from app.services import salary
+
+    allit_beallitas("overhead_huf_per_hour", 1000)
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    dani = make_employee(name="Dani", code="E002", uid="BBBB2222")
+    with SessionLocal() as db:
+        salary.add_rate(db, nimrod, 2000, date(2026, 1, 1))
+        salary.add_rate(db, dani, 2500, date(2026, 1, 1))
+        db.commit()
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+    make_session(dani, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+
+    shop = Shop().add("A", f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("A")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    sor = sorok()["Nimród + Dani"]
+    # 2 óra × ((2000+1000) + (2500+1000)) = 13 000
+    assert sor.cost == 2 * (3000 + 3500)
+
+
+def test_egy_kesobbi_emeles_nem_irja_at_a_regi_muszak_koltseget(allit_beallitas):
+    from app.services import salary
+
+    allit_beallitas("overhead_huf_per_hour", 0)
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    with SessionLocal() as db:
+        salary.add_rate(db, nimrod, 2000, date(2026, 1, 1))
+        db.commit()
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+
+    shop = Shop().add("A", f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("A")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    elotte = sorok()["Nimród"].cost
+    assert elotte == 4000
+
+    with SessionLocal() as db:  # emelés a műszak UTÁN
+        salary.add_rate(db, nimrod, 5000, date(2026, 12, 15))
+        db.commit()
+
+    assert sorok()["Nimród"].cost == elotte
+
+
+def test_ar_nelkul_nincs_bevetel_csak_koltseg():
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+
+    shop = Shop().add("A", f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("A")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    sor = sorok()["Nimród"]
+    assert sor.has_revenue is False
+    assert sor.revenue is None
+    assert sor.profit is None  # nem találunk ki bevételt
+    assert sor.cost > 0
+    assert sor.cost_per_order is not None  # a költségoldal ár nélkül is megy
+
+
+def test_arral_kiszamolodik_az_eredmeny(allit_beallitas):
+    from app.services.shoptet import ExportItem, ExportOrder
+
+    allit_beallitas("overhead_huf_per_hour", 1000)
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    from app.services import salary
+
+    with SessionLocal() as db:
+        salary.add_rate(db, nimrod, 2000, date(2026, 1, 1))
+        db.commit()
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+
+    def csomag(status):
+        return ExportOrder(
+            code="A",
+            status=status,
+            order_date=parse_iso_to_utc(f"{NAP}T09:00:00+01:00"),
+            items=[ExportItem(item_code="R1", item_name="R", amount=2, line_value=10000.0)],
+        )
+
+    with SessionLocal() as db:
+        packing.store_export(db, [csomag("Új")], started_at=parse_iso_to_utc(f"{NAP}T09:00:00+01:00"))
+        packing.store_export(
+            db, [csomag("Csomagolva")], started_at=parse_iso_to_utc(f"{NAP}T11:00:00+01:00")
+        )
+
+    sor = sorok()["Nimród"]
+    assert sor.has_revenue is True
+    assert sor.revenue_rounded == 10000
+    assert sor.cost == 6000  # 2 óra × 3000
+    assert sor.profit == 4000
+    assert sor.details[0].order_value == 10000.0
+
+
+# --------------------------------------------------------------------------
+# Műszakonkénti bontás
+# --------------------------------------------------------------------------
+def test_a_napok_osszege_kiadja_az_osszesitest():
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(nimrod, "2026-12-01T08:00:00+01:00", "2026-12-01T18:00:00+01:00")
+    make_session(nimrod, "2026-12-02T08:00:00+01:00", "2026-12-02T18:00:00+01:00")
+
+    shop = Shop()
+    shop.add("A", "2026-12-01T09:00:00+01:00").add("B", "2026-12-02T09:00:00+01:00")
+    export_at("2026-12-01T09:00:00+01:00", shop)
+    shop.pack("A")
+    export_at("2026-12-01T11:00:00+01:00", shop)
+    export_at("2026-12-02T09:00:00+01:00", shop)
+    shop.pack("B")
+    export_at("2026-12-02T11:00:00+01:00", shop)
+
+    with SessionLocal() as db:
+        osszegzes = eff.efficiency_for(db, date(2026, 12, 1), date(2026, 12, 2))
+
+    napok = {muszak.local_date.isoformat(): muszak for muszak in osszegzes.shifts}
+    assert set(napok) == {"2026-12-01", "2026-12-02"}
+    assert napok["2026-12-01"].orders == 1
+    assert napok["2026-12-02"].orders == 1
+
+    # A napok összege pontosan az összesítés.
+    assert sum(muszak.orders for muszak in osszegzes.shifts) == osszegzes.total_orders
+    assert sum(muszak.seconds for muszak in osszegzes.shifts) == osszegzes.total_seconds
+    assert sum(muszak.cost for muszak in osszegzes.shifts) == osszegzes.total_cost
+
+
+def test_egy_napon_belul_kulon_sor_az_egyeni_es_a_kozos():
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    dani = make_employee(name="Dani", code="E002", uid="BBBB2222")
+    make_session(nimrod, f"{NAP}T15:00:00+01:00", f"{NAP}T19:00:00+01:00")
+    make_session(dani, f"{NAP}T16:00:00+01:00", f"{NAP}T18:00:00+01:00")
+
+    shop = Shop().add("A", f"{NAP}T15:30:00+01:00")
+    export_at(f"{NAP}T15:00:00+01:00", shop)
+    shop.pack("A")
+    export_at(f"{NAP}T16:00:00+01:00", shop)
+    export_at(f"{NAP}T18:00:00+01:00", shop)
+    export_at(f"{NAP}T19:00:00+01:00", shop)
+
+    with SessionLocal() as db:
+        osszegzes = eff.efficiency_for(db, date(2026, 12, 1), date(2026, 12, 1))
+
+    assert len(osszegzes.shifts) == 1
+    cimkek = {sor.label for sor in osszegzes.shifts[0].rows}
+    assert "Nimród" in cimkek and "Nimród + Dani" in cimkek
+
+
+def test_a_sor_tudja_mely_idoszakokbol_all():
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+
+    shop = Shop().add("A", f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    export_at(f"{NAP}T10:00:00+01:00", shop)
+    shop.pack("A")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    sor = sorok()["Nimród"]
+    assert sor.interval_count == 2
+    assert len(sor.intervals) == 2
+    assert all(idoszak.seconds == 3600 for idoszak in sor.intervals)
+
+
+# --------------------------------------------------------------------------
+# Felület
+# --------------------------------------------------------------------------
+def test_a_felulet_mutatja_a_pontot_es_a_koltseget(admin, allit_beallitas):
+    from app.services import salary
+
+    allit_beallitas("overhead_huf_per_hour", 1000)
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    with SessionLocal() as db:
+        salary.add_rate(db, nimrod, 2000, date(2026, 1, 1))
+        db.commit()
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+
+    shop = Shop().add("A", f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("A")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    oldal = admin.get("/efficiency?mode=week&anchor=2026-12-01")
+    szoveg = oldal.text.replace("\u00a0", " ")
+    assert "Pont/óra" in szoveg
+    assert "Műszakonként" in szoveg
+    assert "2026-12-01" in szoveg
+    assert "6 000 Ft" in szoveg  # 2 óra × 3000
+    assert "nincs ár az exportban" in szoveg or "ORDER_VALUE_COLUMN" in szoveg
+
+
+def test_a_penzoldal_eltunik_ha_a_ber_ki_van_kapcsolva(admin, allit_beallitas):
+    allit_beallitas("salary_enabled", False)
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+
+    shop = Shop().add("A", f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("A")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    oldal = admin.get("/efficiency?mode=week&anchor=2026-12-01")
+    assert oldal.status_code == 200
+    assert "Költség" not in oldal.text
+    assert "Pont/óra" in oldal.text  # a hatékonyság marad
