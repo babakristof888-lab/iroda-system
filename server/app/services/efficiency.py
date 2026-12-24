@@ -678,3 +678,122 @@ def lookup_order(db: Session, query: str) -> OrderLookup:
         eredmeny.status = LOOKUP_PACKED
 
     return eredmeny
+
+
+# --------------------------------------------------------------------------
+# Egy nap részletesen
+# --------------------------------------------------------------------------
+@dataclass
+class DaySession:
+    """Egy munkamenet azon a napon, a felületen megjeleníthető formában."""
+
+    employee_id: int
+    name: str
+    started_at: datetime
+    ended_at: datetime | None
+    seconds: int
+    auto_closed: bool
+    is_packer: bool
+
+    @property
+    def still_open(self) -> bool:
+        return self.ended_at is None
+
+
+@dataclass
+class DayDetail:
+    """Egy konkrét nap: ki volt bent, mit csomagoltak, milyen sorokban."""
+
+    day: date
+    rows: list[EfficiencyRow] = field(default_factory=list)
+    sessions: list[DaySession] = field(default_factory=list)
+    interval_count: int = 0
+    export_count: int = 0
+
+    @property
+    def counted(self) -> list[EfficiencyRow]:
+        return [row for row in self.rows if row.kind in ("individual", "shared")]
+
+    @property
+    def extra(self) -> list[EfficiencyRow]:
+        return [row for row in self.rows if row.kind in ("nobody", "uncertain")]
+
+    @property
+    def orders(self) -> int:
+        return sum(row.orders for row in self.rows)
+
+    @property
+    def seconds(self) -> int:
+        return sum(row.seconds for row in self.counted)
+
+    @property
+    def cost(self) -> int:
+        return sum(row.cost for row in self.counted)
+
+    @property
+    def revenue(self) -> int | None:
+        ertekek = [row.revenue_rounded for row in self.counted if row.revenue is not None]
+        return sum(ertekek) if ertekek else None
+
+    @property
+    def profit(self) -> int | None:
+        bevetel = self.revenue
+        return None if bevetel is None else bevetel - self.cost
+
+    @property
+    def has_data(self) -> bool:
+        return bool(self.rows or self.sessions)
+
+
+def parse_day(raw: str | None) -> date | None:
+    """A felületről érkező nap. Hibás bemenetnél None."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def day_detail(db: Session, day: date) -> DayDetail:
+    """Egy nap teljes képe, a kiválasztott hét/hónap szűrőtől függetlenül.
+
+    A munkameneteket akkor is felsoroljuk, ha aznap nem futott export – abból
+    derül ki, hogy valaki bent volt, csak nincs mihez kötni a csomagokat.
+    """
+    intervals = build_intervals(db, day, day)
+    reszletek = DayDetail(
+        day=day,
+        rows=summarize(db, intervals),
+        interval_count=len(intervals),
+        export_count=len({interval.export_id for interval in intervals}),
+    )
+
+    start_utc, end_utc = local_range_bounds_utc(day, day)
+    excluded = packer_ids(db)
+    now = utcnow()
+
+    query = (
+        select(WorkSession, Employee)
+        .join(Employee, Employee.id == WorkSession.employee_id)
+        .where(
+            WorkSession.started_at < end_utc,
+            or_(WorkSession.ended_at.is_(None), WorkSession.ended_at >= start_utc),
+        )
+        .order_by(WorkSession.started_at.asc())
+    )
+    for session, employee in db.execute(query).all():
+        vege = session.ended_at
+        reszletek.sessions.append(
+            DaySession(
+                employee_id=employee.id,
+                name=employee.name,
+                started_at=session.started_at,
+                ended_at=vege,
+                seconds=max(int(((vege or now) - session.started_at).total_seconds()), 0),
+                auto_closed=bool(session.auto_closed),
+                is_packer=employee.id not in excluded,
+            )
+        )
+    return reszletek

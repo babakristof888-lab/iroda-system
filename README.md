@@ -476,11 +476,18 @@ Ezek becsült viszonyszámok, nem könyvelési adatok: a rezsi átalány, a köz
 nincs személyekre bontva, és a bizonytalan időszakok kimaradnak. A pénzoldalt
 ugyanaz a `SALARY_ENABLED` kapcsoló rejti el, mint a bérszámítást.
 
-### Csomagkereső
+### Keresés rendelésszámra és napra
 
-A fülön rendelésszámra lehet keresni: megmondja, **melyik napon** lett csomagolva és
-**ki volt akkor bent**. A keresés a kiválasztott időszaktól függetlenül, az egész
-adatra megy.
+A fülön kétféleképpen lehet keresni, mindkettő a kiválasztott hét/hónap szűrőtől
+függetlenül, az egész adatra:
+
+* **Rendelésszámra** — megmondja, melyik napon lett csomagolva és ki volt akkor bent.
+* **Napra** — megmutatja az adott nap teljes képét: ki volt bent és meddig, milyen
+  sorokban oszlik el a munka, és mely csomagok készültek aznap (rendelésszámra
+  kattintva át lehet lépni a csomag részleteire).
+
+A napi keresés akkor is mutat valamit, ha aznap nem futott export: a munkamenetek
+attól még látszanak, csak nincs mihez kötni a csomagokat.
 
 A választ ez is a `work_sessions`-ből számolja, nem tárolt hozzárendelésből — ezért
 egy utólag javított vagy késve érkező bélyegzés után a korábbi keresések eredménye is
@@ -497,11 +504,12 @@ A lehetséges válaszok:
 | ismert, de még nem csomagolt | a jelenlegi állapota |
 | nincs ilyen rendelésszám | hasonló rendelésszámokat ajánl |
 
-### Műszakonkénti bontás
+### Napi bontás
 
-A heti/havi összesítés alatt naponkénti bontás is van, ugyanazzal a logikával.
-Egy időszak ahhoz a naphoz tartozik, amelyiken lezárult, ezért a napok összege
-mindig pontosan kiadja az összesítést — erre teszt is van.
+A heti/havi összesítés alatt **Napi bontás (műszakonként)** néven naponkénti bontás
+is van, ugyanazzal a logikával. Egy időszak ahhoz a naphoz tartozik, amelyiken
+lezárult, ezért a napok összege mindig pontosan kiadja az összesítést — erre teszt
+is van. A dátumra kattintva az adott nap teljes képe nyílik meg.
 
 ### Mit mutat a fül
 

@@ -925,7 +925,7 @@ def test_a_felulet_mutatja_a_pontot_es_a_koltseget(admin, allit_beallitas):
     oldal = admin.get("/efficiency?mode=week&anchor=2026-12-01")
     szoveg = oldal.text.replace("\u00a0", " ")
     assert "Pont/óra" in szoveg
-    assert "Műszakonként" in szoveg
+    assert "Napi bontás" in szoveg
     assert "2026-12-01" in szoveg
     assert "6 000 Ft" in szoveg  # 2 óra × 3000
     assert "nincs ár az exportban" in szoveg or "ORDER_VALUE_COLUMN" in szoveg
@@ -1161,7 +1161,7 @@ def test_a_kereso_a_feluleten(admin):
 
     oldal = admin.get("/efficiency?order=R-700")
     assert oldal.status_code == 200
-    assert "Csomag keresése" in oldal.text
+    assert "Rendelésszám" in oldal.text
     assert "2026-12-01" in oldal.text
     assert "Nimród" in oldal.text
     assert "2 tétel · 5 darab" in oldal.text
@@ -1176,4 +1176,165 @@ def test_a_kereso_ismeretlen_rendelesre(admin):
 def test_a_kereso_nelkul_is_renderel_az_oldal(admin):
     oldal = admin.get("/efficiency")
     assert oldal.status_code == 200
-    assert "Csomag keresése" in oldal.text
+    assert "Rendelésszám" in oldal.text
+
+
+# --------------------------------------------------------------------------
+# Napra keresés
+# --------------------------------------------------------------------------
+def test_a_nap_reszletei_mutatjak_ki_volt_bent_es_mit_csomagoltak():
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    dani = make_employee(name="Dani", code="E002", uid="BBBB2222")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T16:00:00+01:00")
+    make_session(dani, f"{NAP}T10:00:00+01:00", f"{NAP}T14:00:00+01:00")
+
+    shop = Shop().add("R-900", f"{NAP}T09:00:00+01:00", tetel=2, darab=4)
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("R-900")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    with SessionLocal() as db:
+        nap = eff.day_detail(db, date(2026, 12, 1))
+
+    assert nap.day == date(2026, 12, 1)
+    assert nap.has_data is True
+    assert {munkamenet.name for munkamenet in nap.sessions} == {"Nimród", "Dani"}
+    assert nap.orders == 1
+    # Dani az időszak KÖZEPÉN jött (10:00), ezért a 09–11 időszak bizonytalan:
+    # nem tudjuk, ki csomagolt. A nap mégis mutatja, hogy mindketten bent voltak.
+    assert [sor.kind for sor in nap.rows] == ["uncertain"]
+
+
+def test_a_nap_kozos_sort_mutat_ha_vegig_ugyanazok_voltak_bent():
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    dani = make_employee(name="Dani", code="E002", uid="BBBB2222")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T16:00:00+01:00")
+    make_session(dani, f"{NAP}T08:00:00+01:00", f"{NAP}T16:00:00+01:00")
+
+    shop = Shop().add("R-910", f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("R-910")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    with SessionLocal() as db:
+        nap = eff.day_detail(db, date(2026, 12, 1))
+
+    assert [sor.label for sor in nap.counted] == ["Nimród + Dani"]
+    assert nap.orders == 1
+
+
+def test_a_nap_akkor_is_latszik_ha_nem_futott_export():
+    """Aki bent volt, az akkor is látszik, ha nincs mihez kötni a csomagokat."""
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T16:00:00+01:00")
+
+    with SessionLocal() as db:
+        nap = eff.day_detail(db, date(2026, 12, 1))
+
+    assert nap.has_data is True
+    assert len(nap.sessions) == 1
+    assert nap.sessions[0].name == "Nimród"
+    assert nap.sessions[0].seconds == 8 * 3600
+    assert nap.rows == []  # nincs két export, nincs mit kimutatni
+    assert nap.orders == 0
+
+
+def test_az_ures_nap_jelzi_hogy_nincs_adat():
+    make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    with SessionLocal() as db:
+        nap = eff.day_detail(db, date(2026, 11, 11))
+    assert nap.has_data is False
+    assert nap.sessions == [] and nap.rows == []
+
+
+def test_a_nap_jelzi_a_nyitott_es_az_automatikusan_zart_munkamenetet():
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(
+        nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T23:59:00+01:00", auto_closed=True
+    )
+
+    with SessionLocal() as db:
+        nap = eff.day_detail(db, date(2026, 12, 1))
+
+    assert nap.sessions[0].auto_closed is True
+    assert nap.sessions[0].still_open is False
+
+
+def test_a_nap_a_nem_csomagolot_is_megjeloli():
+    fonok = make_employee(name="Főnök", code="E001", uid="AAAA1111")
+    make_session(fonok, f"{NAP}T08:00:00+01:00", f"{NAP}T16:00:00+01:00")
+    with SessionLocal() as db:
+        packing.set_packer(db, fonok, False)
+        db.commit()
+        nap = eff.day_detail(db, date(2026, 12, 1))
+
+    assert nap.sessions[0].is_packer is False
+
+
+def test_a_nap_osszege_egyezik_a_muszakbontassal():
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+    shop = Shop().add("R-901", f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("R-901")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    with SessionLocal() as db:
+        nap = eff.day_detail(db, date(2026, 12, 1))
+        osszegzes = eff.efficiency_for(db, date(2026, 12, 1), date(2026, 12, 1))
+
+    muszak = next(m for m in osszegzes.shifts if m.local_date == date(2026, 12, 1))
+    assert nap.orders == muszak.orders
+    assert nap.seconds == muszak.seconds
+    assert nap.cost == muszak.cost
+
+
+def test_a_hibas_datum_nem_torik_el():
+    assert eff.parse_day("nem-datum") is None
+    assert eff.parse_day("") is None
+    assert eff.parse_day(None) is None
+    assert eff.parse_day("2026-12-01") == date(2026, 12, 1)
+
+
+# ---- felület ----
+def test_a_napra_kereses_a_feluleten(admin):
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T16:00:00+01:00")
+    shop = Shop().add("R-902", f"{NAP}T09:00:00+01:00", tetel=2, darab=4)
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("R-902")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    oldal = admin.get("/efficiency?day=2026-12-01")
+    assert oldal.status_code == 200
+    assert "2026-12-01" in oldal.text
+    assert "Ki volt bent" in oldal.text
+    assert "Nimród" in oldal.text
+    assert "A nap csomagjai" in oldal.text
+    assert "R-902" in oldal.text
+
+
+def test_a_napra_kereses_ures_napra(admin):
+    make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    oldal = admin.get("/efficiency?day=2026-11-11")
+    assert oldal.status_code == 200
+    assert "nem volt se bélyegzés, se export" in oldal.text
+
+
+def test_a_hibas_nap_nem_dob_hibat(admin):
+    oldal = admin.get("/efficiency?day=nem-datum")
+    assert oldal.status_code == 200
+
+
+def test_a_napi_bontas_cime_es_a_kattinthato_datum(admin):
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+    shop = Shop().add("R-903", f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("R-903")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    oldal = admin.get("/efficiency?mode=week&anchor=2026-12-01")
+    assert "Napi bontás" in oldal.text
+    # A dátum átvisz a nap részleteire.
+    assert "day=2026-12-01" in oldal.text
