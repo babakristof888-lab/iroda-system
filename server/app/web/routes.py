@@ -519,6 +519,7 @@ def efficiency_page(
     mode: str = Query(default="week"),
     anchor: str = Query(default=""),
     order: str = Query(default=""),
+    day: str = Query(default=""),
     msg: str | None = None,
     err: str | None = None,
     db: Session = Depends(get_db),
@@ -549,6 +550,12 @@ def efficiency_page(
             "export_columns": packing_service.last_export_columns(db),
             "order_query": order,
             "lookup": efficiency_service.lookup_order(db, order) if order.strip() else None,
+            "day_query": day,
+            "day_detail": (
+                efficiency_service.day_detail(db, kivalasztott_nap)
+                if (kivalasztott_nap := efficiency_service.parse_day(day)) is not None
+                else None
+            ),
             "points_weights": (
                 settings.points_per_order,
                 settings.points_per_item,

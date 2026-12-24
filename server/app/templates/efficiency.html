@@ -140,25 +140,30 @@
 
 {# ---------- Csomagkereső ---------- #}
 <div class="card p-3 shadow-sm mb-4">
-  <h5 class="mb-1">Csomag keresése</h5>
+  <h5 class="mb-1">Keresés</h5>
   <p class="small text-muted">
-    Írd be a rendelésszámot, és megmondja, melyik napon lett csomagolva, és ki volt
-    akkor bent. A válasz a bélyegzésekből számolódik, nem tárolt hozzárendelésből –
-    ezért egy utólag javított bélyegzés után is helyes marad.
+    Rendelésszámra: megmondja, melyik napon lett csomagolva, és ki volt akkor bent.
+    Napra: megmutatja az adott nap teljes képét. Mindkettő a kiválasztott hét/hónaptól
+    függetlenül, az egész adatra keres, és a bélyegzésekből számol – ezért egy utólag
+    javított bélyegzés után is helyes marad.
   </p>
 
   <form method="get" action="/efficiency" class="row g-2 align-items-end">
     <input type="hidden" name="mode" value="{{ period.mode }}">
     <input type="hidden" name="anchor" value="{{ anchor }}">
-    <div class="col-md-5">
+    <div class="col-md-4">
       <label class="form-label small" for="f-order">Rendelésszám</label>
       <input class="form-control" id="f-order" name="order" value="{{ order_query }}"
              placeholder="pl. 2026001" autocomplete="off">
     </div>
     <div class="col-md-3">
+      <label class="form-label small" for="f-day">vagy nap</label>
+      <input class="form-control" type="date" id="f-day" name="day" value="{{ day_query }}">
+    </div>
+    <div class="col-md-2">
       <button class="btn btn-primary w-100" type="submit">Keresés</button>
     </div>
-    {% if order_query %}
+    {% if order_query or day_query %}
     <div class="col-md-2">
       <a class="btn btn-outline-secondary w-100"
          href="/efficiency?mode={{ period.mode }}&anchor={{ anchor }}">Törlés</a>
@@ -263,6 +268,133 @@
         </div>
       </div>
     </div>
+  {% endif %}
+  {% endif %}
+
+  {% if day_detail %}
+  <hr class="my-3">
+  <h6 class="mb-1">{{ day_detail.day.isoformat() }}</h6>
+
+  {% if not day_detail.has_data %}
+    <div class="alert alert-secondary mb-0">
+      Ezen a napon nem volt se bélyegzés, se export.
+    </div>
+  {% else %}
+
+    {# ki volt bent aznap #}
+    <p class="small text-muted mb-2">Ki volt bent</p>
+    {% if day_detail.sessions %}
+      <div class="row g-2 mb-3">
+        {% for munkamenet in day_detail.sessions %}
+        <div class="col-md-4">
+          <div class="border rounded p-2 {% if munkamenet.auto_closed %}auto-closed{% endif %}">
+            <div class="fw-semibold">
+              {{ munkamenet.name }}
+              {% if not munkamenet.is_packer %}<span class="badge bg-secondary">nem csomagoló</span>{% endif %}
+            </div>
+            <div class="small text-muted">
+              {{ munkamenet.started_at|time }} –
+              {% if munkamenet.still_open %}<em>még bent</em>
+              {% else %}{{ munkamenet.ended_at|time }}{% endif %}
+              · {{ munkamenet.seconds|hours }}
+              {% if munkamenet.auto_closed %}
+                <span title="automatikus zárás – nem tudjuk, mikor ment el">⚠</span>
+              {% endif %}
+            </div>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p class="text-muted small mb-3">Ezen a napon senki nem bélyegzett be.</p>
+    {% endif %}
+
+    {# a nap sorai #}
+    {% if day_detail.rows %}
+      <p class="small text-muted mb-2">
+        Mit csomagoltak – {{ day_detail.interval_count }} időszak,
+        {{ day_detail.orders }} csomag
+      </p>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead>
+            <tr>
+              <th>Ki</th><th class="text-end">Óra</th><th class="text-end">Csomag</th>
+              <th class="text-end">Tétel</th><th class="text-end">Darab</th>
+              <th class="text-end">Pont/óra</th>
+              {% if money_enabled %}<th class="text-end">Költség</th>{% endif %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for sor in day_detail.counted %}
+            <tr>
+              <td>
+                {{ sor.label }}
+                {% if sor.kind == 'shared' %}<span class="badge bg-info text-dark">közös</span>{% endif %}
+              </td>
+              <td class="text-end">{{ sor.seconds|hours }}</td>
+              <td class="text-end">{{ sor.orders }}</td>
+              <td class="text-end">{{ sor.items }}</td>
+              <td class="text-end">{{ sor.units }}</td>
+              <td class="text-end font-monospace">{{ rate(sor.points_per_hour, sor) }}</td>
+              {% if money_enabled %}<td class="text-end">{{ sor.cost|ft }} Ft</td>{% endif %}
+            </tr>
+            {% endfor %}
+            {% for sor in day_detail.extra %}
+            <tr class="auto-closed">
+              <td>{{ sor.label }}</td>
+              <td class="text-end">{{ sor.seconds|hours }}</td>
+              <td class="text-end">{{ sor.orders }}</td>
+              <td class="text-end">{{ sor.items }}</td>
+              <td class="text-end">{{ sor.units }}</td>
+              <td class="text-end text-muted">—</td>
+              {% if money_enabled %}<td class="text-end text-muted">—</td>{% endif %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      {# a nap csomagjai #}
+      {% set csomagok = [] %}
+      {% for sor in day_detail.rows %}{% for tetel in sor.details %}
+        {% set _ = csomagok.append((sor.label, tetel)) %}
+      {% endfor %}{% endfor %}
+      {% if csomagok %}
+      <details class="mt-3">
+        <summary class="small text-muted">A nap csomagjai ({{ csomagok|length }})</summary>
+        <div class="table-responsive mt-2">
+          <table class="table table-sm mb-0">
+            <thead>
+              <tr><th>Rendelésszám</th><th>Ki</th><th>Mikor</th>
+                  <th class="text-end">Tétel</th><th class="text-end">Darab</th></tr>
+            </thead>
+            <tbody>
+              {% for cimke, tetel in csomagok %}
+              <tr>
+                <td>
+                  <a class="font-monospace"
+                     href="/efficiency?mode={{ period.mode }}&anchor={{ anchor }}&order={{ tetel.order_code }}">
+                    {{ tetel.order_code }}
+                  </a>
+                </td>
+                <td class="small">{{ cimke }}</td>
+                <td class="small text-muted">{{ tetel.interval_end|dt("%H:%M") }}</td>
+                <td class="text-end">{{ tetel.item_count }}</td>
+                <td class="text-end">{{ tetel.unit_count }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </details>
+      {% endif %}
+    {% else %}
+      <p class="text-muted small mb-0">
+        Ezen a napon nem futott le két egymást követő sikeres export, ezért nincs mit
+        csomagokhoz kötni.
+      </p>
+    {% endif %}
   {% endif %}
   {% endif %}
 </div>
@@ -390,19 +522,24 @@
   {% endif %}
 </div>
 
-{# ---------- Műszakonkénti (napi) bontás ---------- #}
+{# ---------- Napi bontás ---------- #}
 <div class="card p-3 shadow-sm mb-4">
-  <h5 class="mb-1">Műszakonként</h5>
+  <h5 class="mb-1">Napi bontás (műszakonként)</h5>
   <p class="small text-muted">
     Naponként, ugyanazzal a logikával. Egy időszak ahhoz a naphoz tartozik, amelyiken
     lezárult, ezért a napok összege mindig kiadja a fenti összesítést.
+    A dátumra kattintva az adott nap teljes képe látszik.
   </p>
 
   {% for muszak in summary.shifts %}
     {% if muszak.counted or muszak.extra %}
     <details class="shift mb-2" {% if loop.first %}open{% endif %}>
       <summary>
-        <strong>{{ muszak.local_date.isoformat() }}</strong>
+        <strong>
+          <a href="/efficiency?mode={{ period.mode }}&anchor={{ anchor }}&day={{ muszak.local_date.isoformat() }}">
+            {{ muszak.local_date.isoformat() }}
+          </a>
+        </strong>
         <span class="text-muted small">
           – {{ muszak.seconds|hours }}, {{ muszak.orders }} csomag
           {% if money_enabled %}
