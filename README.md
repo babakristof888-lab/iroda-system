@@ -82,7 +82,7 @@ beavatkozás kell. Meglévő oszlopot és adatot a migráció soha nem módosít
 | `POINTS_PER_UNIT` | nem | `1` | Súly darabonként. |
 | `OVERHEAD_HUF_PER_HOUR` | nem | `1000` | A dolgozó órabérére rakódó rezsi. A költség = órabér + ez. |
 | `ORDER_VALUE_COLUMN` | nem | – | Melyik exportoszlop adja a csomag értékét. Üresen automatikusan keressük. |
-| `ORDER_VALUE_IS_LINE_TOTAL` | nem | `false` | Az oszlop sorérték (`true`) vagy egységár (`false`, ekkor × mennyiség). |
+| `ORDER_VALUE_IS_LINE_TOTAL` | nem | automatikus | Az oszlop sorérték (`true`) vagy egységár (`false`, ekkor × mennyiség). Üresen a névből következtetünk: ami `total`-t tartalmaz, az sorérték. |
 
 **A riasztás soha nem küld e-mailt, SMS-t vagy push értesítést** — csak a
 felületen jelenik meg.
@@ -457,6 +457,11 @@ egy későbbi emelés nem írja át a régi műszakok költségét.
 **Bevétel** csak akkor jelenik meg, ha az export tartalmaz árat. Az oszlopot
 automatikusan keressük (`itemPriceWithVat`, `itemTotalPrice`, `totalPrice`,
 `itemPrice`, `price` és társai), vagy megadható az `ORDER_VALUE_COLUMN` változóval.
+
+Azt is a névből tudjuk, hogy az oszlop a **sor teljes értéke** vagy **egységár**: ami
+`total`-t tartalmaz (pl. `itemTotalPriceWithVat`), azt nem szorozzuk a mennyiséggel,
+a többit igen. Ha ez egy konkrét export esetén nem stimmel, az
+`ORDER_VALUE_IS_LINE_TOTAL` felülbírálja.
 Ha nincs ár, **nem találunk ki bevételt**: a felület a költségoldalt mutatja
 (`Ft/csomag`).
 
