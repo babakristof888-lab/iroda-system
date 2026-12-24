@@ -67,6 +67,9 @@ külön migrációs lépés. Ha a `/data` nem írható, a log egy érthető magy
 | `COOKIE_SECURE` | nem | `true` | Csak lokális http-s fejlesztéshez állítsd `false`-ra. |
 | `SESSION_SECRET` | nem | származtatott | A session cookie aláírókulcsa. Ha nincs megadva, az `ADMIN_PASSWORD_HASH`-ből származik, így egy deploy nem lépteti ki az admint. |
 | `GATEWAY_OFFLINE_MINUTES` | nem | `5` | Ennyi idő után számít offline-nak egy gateway a dashboardon. |
+| `EXPORT` | nem | – | A Shoptet rendelés-export linkje. **TITKOS** – a repó nyilvános, ezért ne kerüljön be. Üresen az app működik, csak a csomagolási adat nem gyűlik. |
+| `EXPORT_DELAY_SECONDS` | nem | `0` | Ennyit vár a szerver a bélyegzés után az export letöltése előtt. |
+| `PACKED_STATUSES` | nem | `Csomagolva,KÉRDŐÍV` | Csomagoltnak számító állapotok, vesszővel elválasztva. |
 
 **A riasztás soha nem küld e-mailt, SMS-t vagy push értesítést** — csak a
 felületen jelenik meg.
@@ -225,6 +228,7 @@ eltelt időt mutatják, nem a faliórán látszó különbséget.
 | `/reports/export` | Jelenléti CSV export (UTF-8 BOM, pontosvessző elválasztó) |
 | `/reports/salary/export` | Bér CSV export: dolgozóval napi bontás, nélküle havi összesítő |
 | `/stats` | Grafikonok: egy dolgozó napi óraszáma, és a dolgozók összehasonlítása |
+| `/efficiency` | Hatékonyság: ki mennyi rendelést csomagol óránként |
 | `/environment` | Környezeti adatok 24 óra / 7 nap / 30 nap bontásban, grafikon, táblázat, CSV |
 | `/punches` | Nyers eseménynapló, szűrés, kézi javítás, audit napló |
 
@@ -356,6 +360,93 @@ A színek a `style.css`-ben szerepnév szerint vannak definiálva (`--viz-series
 
 Az adatot a `GET /api/v1/stats/daily` és a `GET /api/v1/stats/employees` végpont adja
 JSON-ként, session cookie-val (a böngésző hívja) vagy API kulccsal.
+
+## Csomagolási hatékonyság
+
+A `/efficiency` fül azt mutatja, ki mennyi rendelést csomagol óránként. Nem oszt
+szét semmit: ha ketten voltak bent, a munkájuk **közös sorba** kerül („Nimród + Dani”),
+és egyikük egyéni sorába sem számít bele.
+
+### Mi indítja az exportot
+
+Minden **érvényes** be- és kilépés után lefut egy Shoptet-export. Időzített lekérés
+nincs: két bélyegzés között nem változik, ki van bent. A debounce-olt és az ismeretlen
+kártyás esemény nem indít exportot, mert azokból nem lesz munkamenet.
+
+A letöltés külön szálon fut, ezért a gateway válaszát nem lassítja és nem buktathatja
+meg. Egyszerre egy export fut; ha közben érkezik bélyegzés, utána jön még egy. Hiba
+esetén legfeljebb 3 próba. A késleltetés (`EXPORT_DELAY_SECONDS`) és az újrapróbálás
+együtt a határok 5 perces tűrésén belül marad – ha addig nem sikerül, feladjuk, mert
+egy későn beérkező export elcsúsztatná az időszakok besorolását. A következő bélyegzés
+úgyis hoz egy újabb próbát.
+
+### Hogyan számolunk
+
+Az egység két egymást követő **sikeres** export közötti időszak. Ha végig ugyanazok
+voltak bent, az időszak ideje és rendelései hozzájuk tartoznak – az üres időszak ideje
+is, hiszen akkor is bent voltak. Az időszak két végén 5 perc tűrés van, mert az export
+a bélyegzés után fut le.
+
+Azt, hogy egy rendelés **kihez** tartozik, nem tároljuk: mindig a `work_sessions`-ből
+számoljuk. Így egy utólag javított vagy késve érkező bélyegzés után is magától helyes
+lesz, újraexportálás nélkül.
+
+Egy rendelés csak **egyszer** számít, az első csomagolttá váláskor – akkor is, ha
+később visszaállítják, majd újra csomagolt lesz. Ezt az adatbázis is védi: a
+`packed_orders.order_code` UNIQUE.
+
+Az első sikeres export csak kiindulópont: az akkor már csomagolt rendelések senkihez
+nem számítanak.
+
+### Mikor bizonytalan
+
+Külön sorba kerül, és az átlagokba nem számít bele, ha:
+
+* közben **változott, ki van bent** (pl. kimaradt export vagy késve érkező bélyegzés),
+* **automatikusan lezárt** munkamenet fed át az időszakkal – nem csak az, amelyikbe a
+  napzárás pillanata esik: nem tudjuk, mikor ment el valójában az illető, ezért a
+  munkamenet teljes hossza alatt bizonytalan a jelenlét,
+* a rendelés **eleve csomagoltként** bukkant fel, és a leadási dátuma nem az előző
+  sikeres export utáni.
+
+Amit akkor csomagoltak, amikor senki nem volt bent, szintén külön sorba kerül.
+
+### Csomagoló-e a dolgozó
+
+Dolgozónként állítható a **Dolgozók** lapon; alapból mindenki csomagoló. Aki nem az,
+azt a párosítás figyelmen kívül hagyja: ha ő is bent van, a sor attól még a
+csomagolóké marad.
+
+### Mit mutat a fül
+
+Soronként (egyéni és közös): óra, rendelés, tétel, darab, valamint rendelés/óra,
+tétel/óra és darab/óra; közös sornál az egy főre jutó rendelés/óra is. A **tétel** a
+különböző termékek száma, a **darab** az összes mennyiség: 50 egyforma ellenállás
+1 tétel és 50 darab. 1 óránál kevesebb adatnál az óránkénti értékek helyett
+„kevés adat” áll.
+
+Külön bontás méret szerint – kicsi (1–2 tétel), közepes (3–9), nagy (10+) –,
+darabszámmal és aránnyal. Óránkénti érték itt szándékosan nincs: nem tudjuk, melyik
+rendelésre mennyi idő ment el.
+
+Egy sort lenyitva látszik a hozzá tartozó rendelések listája. Van „Export futtatása
+most” gomb is, próbához.
+
+### Az export formátuma
+
+CSV (pontosvesszős, UTF-8 vagy cp1250) vagy XML – tartalom szerint ismerjük fel.
+CSV-nél egy rendelés több sor, soronként egy tétellel. Kötelező oszlopok: `code`,
+`date`, `statusName`, `itemName`, `itemCode`, `itemAmount`; ha bármelyik hiányzik, az
+hiba, nem csendes nulla. A `SHIPPING`, `BILLING`, `COUPON` és `DISCOUNT` kezdetű
+`itemCode` nem termék. Ha HTML jön vissza, a link lejárt vagy hibás – ez is hiba.
+
+**Vevői adatot (név, cím, e-mail, telefon) nem tárolunk és nem naplózunk**, akkor sem,
+ha az exportban benne van.
+
+**Az `EXPORT` link titkos.** Nem kerül naplóba, hibaüzenetbe, adatbázisba vagy a
+felületre: a hibaüzenetek rögzített mondatokból állnak, és minden kifelé menő szöveg
+átmegy egy kitakaró lépésen. A `httpx` kérés-naplóját is elnémítjuk, mert az INFO
+szinten kiírná a teljes URL-t a tokennel.
 
 ## Adatmegőrzés
 
