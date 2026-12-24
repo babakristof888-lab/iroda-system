@@ -476,6 +476,27 @@ Ezek becsült viszonyszámok, nem könyvelési adatok: a rezsi átalány, a köz
 nincs személyekre bontva, és a bizonytalan időszakok kimaradnak. A pénzoldalt
 ugyanaz a `SALARY_ENABLED` kapcsoló rejti el, mint a bérszámítást.
 
+### Csomagkereső
+
+A fülön rendelésszámra lehet keresni: megmondja, **melyik napon** lett csomagolva és
+**ki volt akkor bent**. A keresés a kiválasztott időszaktól függetlenül, az egész
+adatra megy.
+
+A választ ez is a `work_sessions`-ből számolja, nem tárolt hozzárendelésből — ezért
+egy utólag javított vagy késve érkező bélyegzés után a korábbi keresések eredménye is
+magától helyes lesz.
+
+A lehetséges válaszok:
+
+| Eset | Mit ír ki |
+|---|---|
+| egy ember volt bent | a nap, az időszak és a neve |
+| többen voltak bent | mindkét név, azzal, hogy nem lehet megmondani, melyikük csomagolta |
+| senki nem volt bejelentkezve | „Senki" + a nap |
+| bizonytalan időszak | miért az (automatikus zárás, változó jelenlét, eleve csomagolt) |
+| ismert, de még nem csomagolt | a jelenlegi állapota |
+| nincs ilyen rendelésszám | hasonló rendelésszámokat ajánl |
+
 ### Műszakonkénti bontás
 
 A heti/havi összesítés alatt naponkénti bontás is van, ugyanazzal a logikával.

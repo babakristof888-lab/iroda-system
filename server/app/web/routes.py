@@ -518,6 +518,7 @@ def efficiency_page(
     request: Request,
     mode: str = Query(default="week"),
     anchor: str = Query(default=""),
+    order: str = Query(default=""),
     msg: str | None = None,
     err: str | None = None,
     db: Session = Depends(get_db),
@@ -546,6 +547,8 @@ def efficiency_page(
             "money_enabled": settings.salary_enabled,
             "overhead": settings.overhead_huf_per_hour,
             "export_columns": packing_service.last_export_columns(db),
+            "order_query": order,
+            "lookup": efficiency_service.lookup_order(db, order) if order.strip() else None,
             "points_weights": (
                 settings.points_per_order,
                 settings.points_per_item,

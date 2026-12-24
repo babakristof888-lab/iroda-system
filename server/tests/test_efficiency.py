@@ -995,3 +995,185 @@ def test_ar_oszlop_nelkul_felsoroljuk_a_valaszthatokat(admin):
     # Felsoroljuk, mik közül lehet választani.
     assert "vatRate" in oldal.text and "weight" in oldal.text
     assert "ORDER_VALUE_COLUMN" in oldal.text
+
+
+# --------------------------------------------------------------------------
+# Csomagkereső: ki csomagolta ezt a rendelést?
+# --------------------------------------------------------------------------
+def _keres(kod: str):
+    with SessionLocal() as db:
+        return eff.lookup_order(db, kod)
+
+
+def test_a_kereso_megmondja_a_napot_es_hogy_ki_volt_bent():
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+
+    shop = Shop().add("R-101", f"{NAP}T09:00:00+01:00", tetel=3, darab=7)
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("R-101")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    talalat = _keres("R-101")
+    assert talalat.status == eff.LOOKUP_PACKED
+    assert talalat.order_code == "R-101"
+    assert talalat.packed_day == date(2026, 12, 1)
+    assert talalat.who == "Nimród"
+    assert talalat.item_count == 3 and talalat.unit_count == 7
+    # Az időszak két vége is látszik, hogy ellenőrizhető legyen.
+    assert talalat.interval.start == parse_iso_to_utc(f"{NAP}T09:00:00+01:00")
+    assert talalat.interval.end == parse_iso_to_utc(f"{NAP}T11:00:00+01:00")
+
+
+def test_a_kereso_kozos_munkanal_mindkettojuket_kiirja():
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    dani = make_employee(name="Dani", code="E002", uid="BBBB2222")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+    make_session(dani, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+
+    shop = Shop().add("R-102", f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("R-102")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    talalat = _keres("R-102")
+    assert talalat.status == eff.LOOKUP_PACKED
+    assert talalat.who == "Nimród + Dani"
+    assert len(talalat.names) == 2
+
+
+def test_a_kereso_nem_erzekeny_a_kis_es_nagybetukre():
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+    shop = Shop().add("ab-99", f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("ab-99")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    assert _keres("  AB-99 ").order_code == "ab-99"
+
+
+def test_a_kereso_jelzi_ha_meg_nem_csomagolt():
+    make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    shop = Shop().add("R-200", f"{NAP}T09:00:00+01:00", status="Új")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    talalat = _keres("R-200")
+    assert talalat.status == eff.LOOKUP_NOT_PACKED
+    assert talalat.last_status == "Új"
+    assert talalat.packed_day is None
+
+
+def test_a_kereso_jelzi_a_kiindulopontot():
+    """A mérés indulásakor már csomagolt rendelés senkihez nem tartozik."""
+    make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    shop = Shop().add("R-300", f"{NAP}T07:00:00+01:00", status="Csomagolva")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+
+    talalat = _keres("R-300")
+    assert talalat.status == eff.LOOKUP_NOT_PACKED  # állapota ismert, de nem számított
+    assert talalat.last_status == "Csomagolva"
+
+
+def test_a_kereso_jelzi_ha_senki_nem_volt_bent():
+    make_employee(name="Nimród", code="E001", uid="AAAA1111")  # nincs munkamenete
+    shop = Shop().add("R-400", f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("R-400")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    talalat = _keres("R-400")
+    assert talalat.status == eff.LOOKUP_NOBODY
+    assert talalat.names == []
+    assert talalat.packed_day == date(2026, 12, 1)
+
+
+def test_a_kereso_jelzi_a_bizonytalan_idoszakot():
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(
+        nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T23:59:00+01:00", auto_closed=True
+    )
+    shop = Shop().add("R-500", f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("R-500")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    talalat = _keres("R-500")
+    assert talalat.status == eff.LOOKUP_UNCERTAIN
+    assert talalat.uncertain_reason == eff.UNCERTAIN_AUTO_CLOSED
+
+
+def test_ismeretlen_rendelesszamra_hasonlokat_ajanl():
+    make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    shop = Shop()
+    for kod in ("R-1001", "R-1002", "X-9999"):
+        shop.add(kod, f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+
+    talalat = _keres("R-100")
+    assert talalat.found is False
+    assert set(talalat.suggestions) == {"R-1001", "R-1002"}
+
+    assert _keres("NINCSILYEN").suggestions == []
+
+
+def test_a_kesve_erkezo_belyegzes_a_keresest_is_javitja(gateway):
+    """A kereső is a work_sessions-ből számol, nem tárolt hozzárendelésből."""
+    make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_employee(name="Dani", code="E002", uid="BBBB2222")
+
+    gateway.events([punch_event("AAAA1111", f"{NAP}T08:00:00+01:00")])
+    gateway.events([punch_event("AAAA1111", f"{NAP}T16:00:00+01:00")])
+
+    shop = Shop().add("R-600", f"{NAP}T09:00:00+01:00")
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("R-600")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    assert _keres("R-600").who == "Nimród"
+
+    # Dani bélyegzései utólag érkeznek fel: végig bent volt.
+    gateway.events(
+        [
+            punch_event("BBBB2222", f"{NAP}T07:30:00+01:00"),
+            punch_event("BBBB2222", f"{NAP}T16:30:00+01:00"),
+        ]
+    )
+
+    assert _keres("R-600").who == "Nimród + Dani"
+
+
+def test_ures_kereses_nem_csinal_semmit():
+    talalat = _keres("   ")
+    assert talalat.found is False
+    assert talalat.suggestions == []
+
+
+# ---- felület ----
+def test_a_kereso_a_feluleten(admin):
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+    shop = Shop().add("R-700", f"{NAP}T09:00:00+01:00", tetel=2, darab=5)
+    export_at(f"{NAP}T09:00:00+01:00", shop)
+    shop.pack("R-700")
+    export_at(f"{NAP}T11:00:00+01:00", shop)
+
+    oldal = admin.get("/efficiency?order=R-700")
+    assert oldal.status_code == 200
+    assert "Csomag keresése" in oldal.text
+    assert "2026-12-01" in oldal.text
+    assert "Nimród" in oldal.text
+    assert "2 tétel · 5 darab" in oldal.text
+
+
+def test_a_kereso_ismeretlen_rendelesre(admin):
+    make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    oldal = admin.get("/efficiency?order=NINCSILYEN")
+    assert "Nincs" in oldal.text and "NINCSILYEN" in oldal.text
+
+
+def test_a_kereso_nelkul_is_renderel_az_oldal(admin):
+    oldal = admin.get("/efficiency")
+    assert oldal.status_code == 200
+    assert "Csomag keresése" in oldal.text
