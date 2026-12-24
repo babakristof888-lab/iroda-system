@@ -312,17 +312,68 @@ def test_az_ar_oszlop_nevet_meg_lehet_adni(monkeypatch):
 
 
 def test_sorertek_oszlop_eseten_nem_szorzunk():
+    """A "total" nevű oszlop a sor teljes értéke -- nem szorozzuk a mennyiséggel.
+
+    Élesben az itemTotalPriceWithVat oszlopot találta meg az automatika.
+    Szorzással egy 50 darabos sor ötvenszeres összeget adott volna.
+    """
+    nyers = (
+        "code;date;statusName;itemName;itemCode;itemAmount;itemTotalPriceWithVat\r\n"
+        "A1;2026-12-01;Csomagolva;X;R1;50;6250\r\n"
+    ).encode()
+    assert shoptet.parse_export(nyers)[0].value == 6250.0
+
+
+def test_egysegar_oszlopot_viszont_szorozzuk():
+    nyers = (
+        "code;date;statusName;itemName;itemCode;itemAmount;itemPriceWithVat\r\n"
+        "A1;2026-12-01;Csomagolva;X;R1;50;125\r\n"
+    ).encode()
+    assert shoptet.parse_export(nyers)[0].value == 6250.0
+
+
+def test_a_sorertek_kezzel_felulbirálhato():
     from app.config import settings
 
+    # A név egységárat sugall, de mi tudjuk, hogy sorérték.
     object.__setattr__(settings, "order_value_is_line_total", True)
     try:
         nyers = (
-            "code;date;statusName;itemName;itemCode;itemAmount;itemTotalPrice\r\n"
-            "A1;2026-12-01;Csomagolva;X;R1;50;625\r\n"
+            "code;date;statusName;itemName;itemCode;itemAmount;itemPriceWithVat\r\n"
+            "A1;2026-12-01;Csomagolva;X;R1;50;6250\r\n"
         ).encode()
-        assert shoptet.parse_export(nyers)[0].value == 625.0
+        assert shoptet.parse_export(nyers)[0].value == 6250.0
     finally:
-        object.__setattr__(settings, "order_value_is_line_total", False)
+        object.__setattr__(settings, "order_value_is_line_total", None)
+
+
+def test_a_szorzas_is_kikenyszerithetо():
+    from app.config import settings
+
+    object.__setattr__(settings, "order_value_is_line_total", False)
+    try:
+        nyers = (
+            "code;date;statusName;itemName;itemCode;itemAmount;itemTotalPrice\r\n"
+            "A1;2026-12-01;Csomagolva;X;R1;2;100\r\n"
+        ).encode()
+        assert shoptet.parse_export(nyers)[0].value == 200.0
+    finally:
+        object.__setattr__(settings, "order_value_is_line_total", None)
+
+
+@pytest.mark.parametrize(
+    "oszlop,sorertek",
+    [
+        ("itemTotalPriceWithVat", True),
+        ("itemTotalPrice", True),
+        ("totalPrice", True),
+        ("itemPriceWithVat", False),
+        ("itemPrice", False),
+        ("price", False),
+    ],
+)
+def test_az_oszlopnevbol_kovetkeztetunk(oszlop, sorertek):
+    assert shoptet.is_line_total_column(oszlop) is sorertek
 
 
 def test_xml_bol_is_kiolvassuk_az_arat():

@@ -243,14 +243,27 @@ def _parse_money(raw: str | None) -> float | None:
         return None
 
 
-def _line_value(raw: str | None, amount: int) -> float | None:
-    """Az oszlop sorérték vagy egységár – a beállítás dönti el."""
+def is_line_total_column(column: str | None) -> bool:
+    """Sorérték-e az oszlop, vagy egységár.
+
+    A `ORDER_VALUE_IS_LINE_TOTAL` felülbírál. Üresen hagyva a névből
+    következtetünk: a "total"-t tartalmazó oszlop (pl. itemTotalPriceWithVat)
+    a sor TELJES értéke, azt nem szabad megszorozni a mennyiséggel – abból
+    a darabszám-szorosa jönne ki.
+    """
     from ..config import settings
 
+    if settings.order_value_is_line_total is not None:
+        return settings.order_value_is_line_total
+    return "total" in (column or "").lower()
+
+
+def _line_value(raw: str | None, amount: int, column: str | None = None) -> float | None:
+    """Egy tételsor értéke forintban."""
     ar = _parse_money(raw)
     if ar is None:
         return None
-    if settings.order_value_is_line_total:
+    if is_line_total_column(column):
         return round(ar, 2)
     return round(ar * max(amount, 0), 2)
 
@@ -326,7 +339,7 @@ def _parse_csv(text: str) -> ParseResult:
                     item_code=item_code,
                     item_name=item_name,
                     amount=mennyiseg,
-                    line_value=_line_value(value_cell(row), mennyiseg),
+                    line_value=_line_value(value_cell(row), mennyiseg, value_column),
                 )
             )
     return ParseResult(
@@ -401,6 +414,7 @@ def _parse_xml(text: str) -> ParseResult:
                         line_value=_line_value(
                             child_text(item_element, value_column) if value_column else "",
                             mennyiseg,
+                            value_column,
                         ),
                     )
                 )

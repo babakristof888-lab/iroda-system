@@ -139,7 +139,8 @@ class Settings:
     points_per_item: int
     points_per_unit: int
     order_value_column: str
-    order_value_is_line_total: bool
+    # None = a oszlopnévből következtetünk; True/False = kézi felülbírálás.
+    order_value_is_line_total: bool | None
     gateway_offline_minutes: int
     version: str = VERSION
     tz: ZoneInfo = field(init=False)
@@ -222,7 +223,13 @@ def load_settings() -> Settings:
         # ORDER_VALUE_COLUMN_CANDIDATES listából keressük meg automatikusan.
         order_value_column=_env_str("ORDER_VALUE_COLUMN").strip().lower(),
         # Az oszlop a sor teljes értéke-e, vagy egységár (akkor × mennyiség).
-        order_value_is_line_total=_env_bool("ORDER_VALUE_IS_LINE_TOTAL", False),
+        # Üresen hagyva az oszlop nevéből következtetünk: ami "total"-t
+        # tartalmaz (pl. itemTotalPriceWithVat), az a sor teljes értéke.
+        order_value_is_line_total=(
+            None
+            if not _env_str("ORDER_VALUE_IS_LINE_TOTAL")
+            else _env_bool("ORDER_VALUE_IS_LINE_TOTAL", False)
+        ),
         # Csak alapértelmezés: az a dolgozó számol vele, akinek nincs saját
         # órabér-sora az employee_rates táblában.
         hourly_rate=_env_int("HOURLY_RATE", 2000),
