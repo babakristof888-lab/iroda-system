@@ -945,3 +945,53 @@ def test_a_penzoldal_eltunik_ha_a_ber_ki_van_kapcsolva(admin, allit_beallitas):
     assert oldal.status_code == 200
     assert "Költség" not in oldal.text
     assert "Pont/óra" in oldal.text  # a hatékonyság marad
+
+
+# --------------------------------------------------------------------------
+# Az ár oszlopának kiírása a felületen
+# --------------------------------------------------------------------------
+def test_a_felulet_megmondja_melyik_oszlopbol_jon_az_ar(admin):
+    from app.models import ShoptetExportColumns
+    from app.services.shoptet import ExportItem, ExportOrder
+
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+
+    def csomag(status):
+        return ExportOrder(
+            code="A", status=status, order_date=parse_iso_to_utc(f"{NAP}T09:00:00+01:00"),
+            items=[ExportItem(item_code="R1", item_name="R", amount=1, line_value=5000.0)],
+        )
+
+    with SessionLocal() as db:
+        packing.store_export(
+            db, [csomag("Új")], started_at=parse_iso_to_utc(f"{NAP}T09:00:00+01:00"),
+            columns=["code", "itemPriceWithVat"], value_column="itempricewithvat",
+        )
+        packing.store_export(
+            db, [csomag("Csomagolva")], started_at=parse_iso_to_utc(f"{NAP}T11:00:00+01:00"),
+            columns=["code", "itemPriceWithVat"], value_column="itempricewithvat",
+        )
+        assert db.scalar(select(ShoptetExportColumns)) is not None
+
+    oldal = admin.get("/efficiency?mode=week&anchor=2026-12-01")
+    assert "itempricewithvat" in oldal.text
+    assert "Ár oszlopa" in oldal.text
+
+
+def test_ar_oszlop_nelkul_felsoroljuk_a_valaszthatokat(admin):
+    nimrod = make_employee(name="Nimród", code="E001", uid="AAAA1111")
+    make_session(nimrod, f"{NAP}T08:00:00+01:00", f"{NAP}T18:00:00+01:00")
+
+    shop = Shop().add("A", f"{NAP}T09:00:00+01:00")
+    with SessionLocal() as db:
+        packing.store_export(
+            db, shop.snapshot(), started_at=parse_iso_to_utc(f"{NAP}T09:00:00+01:00"),
+            columns=["code", "date", "statusName", "vatRate", "weight"], value_column=None,
+        )
+
+    oldal = admin.get("/efficiency?mode=week&anchor=2026-12-01")
+    assert "Nem találtam ár oszlopot" in oldal.text
+    # Felsoroljuk, mik közül lehet választani.
+    assert "vatRate" in oldal.text and "weight" in oldal.text
+    assert "ORDER_VALUE_COLUMN" in oldal.text

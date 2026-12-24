@@ -21,7 +21,7 @@ from ..config import settings
 from ..db import SessionLocal
 from ..timeutil import utcnow
 from . import packing
-from .shoptet import ExportError, fetch_export, parse_export, scrub
+from .shoptet import ExportError, fetch_export, parse_export_detailed, scrub
 
 log = logging.getLogger("iroda.export")
 
@@ -34,10 +34,23 @@ RETRY_BACKOFF_SECONDS = (30, 60)
 def _run_attempt(started_at: datetime, trigger: str, attempts: int) -> packing.ExportOutcome:
     """Egy letöltés + feldolgozás. A hiba már tisztított üzenettel jön."""
     raw = fetch_export(settings.export_url)
-    orders = parse_export(raw)
+    result = parse_export_detailed(raw)
+    if result.value_column:
+        log.info("Az export értékoszlopa: %s", result.value_column)
+    else:
+        log.info(
+            "Az exportban nem találtam ár oszlopot. Elérhető oszlopok: %s",
+            ", ".join(result.columns) or "(nincs)",
+        )
     with SessionLocal() as db:
         return packing.store_export(
-            db, orders, started_at=started_at, trigger=trigger, attempts=attempts
+            db,
+            result.orders,
+            started_at=started_at,
+            trigger=trigger,
+            attempts=attempts,
+            columns=result.columns,
+            value_column=result.value_column,
         )
 
 

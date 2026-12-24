@@ -272,6 +272,30 @@ class PackedOrder(Base):
     __table_args__ = (Index("ix_packed_orders_export", "export_id"),)
 
 
+class ShoptetExportColumns(Base):
+    """Mit láttunk egy export oszlopairól.
+
+    Azért külön tábla és nem a shoptet_exports új oszlopa, mert az a tábla
+    már élesben lehet, az init_db() create_all-ja pedig meglévő táblához nem
+    ad oszlopot.
+
+    Ebből tudja megmondani a felület, melyik oszlopból jön az ár – és ha
+    egyikből sem, mik közül lehet választani.
+    """
+
+    __tablename__ = "shoptet_export_columns"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    export_id: Mapped[int] = mapped_column(
+        ForeignKey("shoptet_exports.id", ondelete="CASCADE"), unique=True, nullable=False
+    )
+    # Az ár oszlopa, ha találtunk. NULL, ha nincs ár az exportban.
+    value_column: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Az export oszlopnevei, vesszővel. Csak fejlécnevek, vevői adat nincs benne.
+    columns_seen: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
 class EmployeePackingFlag(Base):
     """Csomagoló-e a dolgozó.
 

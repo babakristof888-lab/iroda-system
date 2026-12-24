@@ -545,6 +545,7 @@ def efficiency_page(
             # A pénzoldal bérből származik, ezért ugyanaz a kapcsoló rejti el.
             "money_enabled": settings.salary_enabled,
             "overhead": settings.overhead_huf_per_hour,
+            "export_columns": packing_service.last_export_columns(db),
             "points_weights": (
                 settings.points_per_order,
                 settings.points_per_item,

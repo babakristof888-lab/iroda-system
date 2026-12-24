@@ -16,7 +16,7 @@ from app.config import settings
 from app.db import SessionLocal
 from app.models import ShoptetExport
 from app.services import export_worker, packing
-from app.services.shoptet import ExportError, ExportOrder
+from app.services.shoptet import ExportError, ExportOrder, ParseResult
 from conftest import make_employee, punch_event
 
 UID = "04A1B2C3"
@@ -279,8 +279,12 @@ def test_run_now_sikeres_futast_rogzit(monkeypatch, export_beallitva):
     monkeypatch.setattr(export_worker, "fetch_export", lambda url, **k: b"nem szamit")
     monkeypatch.setattr(
         export_worker,
-        "parse_export",
-        lambda raw: [ExportOrder(code="X1", status="Csomagolva")],
+        "parse_export_detailed",
+        lambda raw: ParseResult(
+            orders=[ExportOrder(code="X1", status="Csomagolva")],
+            columns=["code", "statusName", "itemPriceWithVat"],
+            value_column="itempricewithvat",
+        ),
     )
 
     eredmeny = export_worker.run_now(trigger="manual")
@@ -310,8 +314,8 @@ def test_a_kezi_gomb_a_feluletrol(admin, monkeypatch, export_beallitva):
     monkeypatch.setattr(export_worker, "fetch_export", lambda url, **k: b"nem szamit")
     monkeypatch.setattr(
         export_worker,
-        "parse_export",
-        lambda raw: [ExportOrder(code="X1", status="Új")],
+        "parse_export_detailed",
+        lambda raw: ParseResult(orders=[ExportOrder(code="X1", status="Új")], columns=["code"]),
     )
 
     valasz = admin.post(
