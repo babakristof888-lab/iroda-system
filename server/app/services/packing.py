@@ -16,7 +16,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..models import EmployeePackingFlag, PackedOrder, ShoptetExport, ShoptetOrderState
+from ..models import (
+    EmployeePackingFlag,
+    PackedOrder,
+    ShoptetExport,
+    ShoptetExportColumns,
+    ShoptetOrderState,
+)
 from ..timeutil import utcnow
 from .shoptet import ExportOrder, is_packed_status, scrub
 
@@ -52,6 +58,15 @@ def last_successful_export(db: Session) -> ShoptetExport | None:
         select(ShoptetExport)
         .where(ShoptetExport.status == "ok")
         .order_by(ShoptetExport.started_at.desc())
+        .limit(1)
+    )
+
+
+def last_export_columns(db: Session) -> ShoptetExportColumns | None:
+    """A legutóbbi export oszlopai – ebből mondja meg a felület, hol az ár."""
+    return db.scalar(
+        select(ShoptetExportColumns)
+        .order_by(ShoptetExportColumns.created_at.desc(), ShoptetExportColumns.id.desc())
         .limit(1)
     )
 
@@ -115,6 +130,8 @@ def store_export(
     started_at: datetime,
     trigger: str = "punch",
     attempts: int = 1,
+    columns: list[str] | None = None,
+    value_column: str | None = None,
 ) -> ExportOutcome:
     """Sikeres export feldolgozása, egyetlen tranzakcióban.
 
@@ -135,6 +152,15 @@ def store_export(
         )
         db.add(export)
         db.flush()
+
+        if columns:
+            db.add(
+                ShoptetExportColumns(
+                    export_id=export.id,
+                    value_column=value_column,
+                    columns_seen=",".join(columns)[:4000],
+                )
+            )
 
         # A már ismert rendelések egyben, hogy ne soronként kérdezzük le.
         codes = [order.code for order in orders]

@@ -448,9 +448,17 @@ két ember két órája négy óra bérköltség. Mivel az órabér az előzmén
 egy későbbi emelés nem írja át a régi műszakok költségét.
 
 **Bevétel** csak akkor jelenik meg, ha az export tartalmaz árat. Az oszlopot
-automatikusan keressük, vagy megadható az `ORDER_VALUE_COLUMN` változóval. Ha nincs
-ár, **nem találunk ki bevételt**: a felület a költségoldalt mutatja
-(`Ft/csomag`), és kiírja, mit kell beállítani.
+automatikusan keressük (`itemPriceWithVat`, `itemTotalPrice`, `totalPrice`,
+`itemPrice`, `price` és társai), vagy megadható az `ORDER_VALUE_COLUMN` változóval.
+Ha nincs ár, **nem találunk ki bevételt**: a felület a költségoldalt mutatja
+(`Ft/csomag`).
+
+Nem kell kézzel megnyitni a CSV-t ahhoz, hogy kiderüljön, melyik oszlop kell: a
+Hatékonyság fül az export állapota mellett kiírja, **melyik oszlopból veszi az
+árat**, és ha egyikből sem, **felsorolja az export összes oszlopát**, hogy abból
+lehessen választani. Ugyanez a logba is bekerül minden futásnál. Ehhez a
+`shoptet_export_columns` tábla tárolja a legutóbbi export fejlécét — csak
+oszlopneveket, vevői adatot nem.
 
 Ezek becsült viszonyszámok, nem könyvelési adatok: a rezsi átalány, a közös munka
 nincs személyekre bontva, és a bizonytalan időszakok kimaradnak. A pénzoldalt

@@ -83,6 +83,20 @@ def scrub(text: str, url: str | None = None) -> str:
 # Adatszerkezetek
 # --------------------------------------------------------------------------
 @dataclass
+class ParseResult:
+    """A feldolgozás eredménye és az, amit az exportról megtudtunk.
+
+    Az oszlopnevekre azért van szükség, hogy a felület meg tudja mondani,
+    melyik oszlopból jön az ár – és ha egyikből sem, mik közül lehet
+    választani. Így nem kell kézzel megnyitni a CSV-t.
+    """
+
+    orders: list["ExportOrder"] = field(default_factory=list)
+    columns: list[str] = field(default_factory=list)
+    value_column: str | None = None
+
+
+@dataclass
 class ExportItem:
     item_code: str
     item_name: str
@@ -254,12 +268,12 @@ def _parse_amount(raw: str | None) -> int:
 # --------------------------------------------------------------------------
 # CSV
 # --------------------------------------------------------------------------
-def _parse_csv(text: str) -> list[ExportOrder]:
+def _parse_csv(text: str) -> ParseResult:
     reader = csv.reader(io.StringIO(text), delimiter=";")
     try:
         header = next(reader)
     except StopIteration:
-        return []
+        return ParseResult()
 
     # A fejléc első cellájáról leszedjük az esetleg bennmaradt BOM-ot.
     header = [cell.strip().lstrip("\ufeff") for cell in header]
@@ -315,13 +329,15 @@ def _parse_csv(text: str) -> list[ExportOrder]:
                     line_value=_line_value(value_cell(row), mennyiseg),
                 )
             )
-    return list(orders.values())
+    return ParseResult(
+        orders=list(orders.values()), columns=header, value_column=value_column
+    )
 
 
 # --------------------------------------------------------------------------
 # XML
 # --------------------------------------------------------------------------
-def _parse_xml(text: str) -> list[ExportOrder]:
+def _parse_xml(text: str) -> ParseResult:
     try:
         root = ElementTree.fromstring(text)
     except ElementTree.ParseError as exc:
@@ -388,14 +404,18 @@ def _parse_xml(text: str) -> list[ExportOrder]:
                         ),
                     )
                 )
-    return list(orders.values())
+    return ParseResult(
+        orders=list(orders.values()),
+        columns=sorted(seen_names),
+        value_column=value_column,
+    )
 
 
 # --------------------------------------------------------------------------
 # Belépési pontok
 # --------------------------------------------------------------------------
-def parse_export(raw: bytes) -> list[ExportOrder]:
-    """Nyers bájtokból rendelések. Formátumot tartalom szerint ismerünk fel."""
+def parse_export_detailed(raw: bytes) -> ParseResult:
+    """Nyers bájtokból rendelések + amit az export oszlopairól megtudtunk."""
     if not raw.strip():
         raise ExportError("Az export üres választ adott.")
 
@@ -411,6 +431,11 @@ def parse_export(raw: bytes) -> list[ExportOrder]:
         return _parse_xml(text)
 
     return _parse_csv(text)
+
+
+def parse_export(raw: bytes) -> list[ExportOrder]:
+    """Csak a rendelések. A formátumot tartalom szerint ismerjük fel."""
+    return parse_export_detailed(raw).orders
 
 
 def silence_http_logging() -> None:
