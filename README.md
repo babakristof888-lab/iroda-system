@@ -70,6 +70,12 @@ külön migrációs lépés. Ha a `/data` nem írható, a log egy érthető magy
 | `EXPORT` | nem | – | A Shoptet rendelés-export linkje. **TITKOS** – a repó nyilvános, ezért ne kerüljön be. Üresen az app működik, csak a csomagolási adat nem gyűlik. |
 | `EXPORT_DELAY_SECONDS` | nem | `0` | Ennyit vár a szerver a bélyegzés után az export letöltése előtt. |
 | `PACKED_STATUSES` | nem | `Csomagolva,KÉRDŐÍV` | Csomagoltnak számító állapotok, vesszővel elválasztva. |
+| `POINTS_PER_ORDER` | nem | `10` | A hatékonysági hányados súlya csomagonként. |
+| `POINTS_PER_ITEM` | nem | `3` | Súly tételenként (különböző termék). |
+| `POINTS_PER_UNIT` | nem | `1` | Súly darabonként. |
+| `OVERHEAD_HUF_PER_HOUR` | nem | `1000` | A dolgozó órabérére rakódó rezsi. A költség = órabér + ez. |
+| `ORDER_VALUE_COLUMN` | nem | – | Melyik exportoszlop adja a csomag értékét. Üresen automatikusan keressük. |
+| `ORDER_VALUE_IS_LINE_TOTAL` | nem | `false` | Az oszlop sorérték (`true`) vagy egységár (`false`, ekkor × mennyiség). |
 
 **A riasztás soha nem küld e-mailt, SMS-t vagy push értesítést** — csak a
 felületen jelenik meg.
@@ -416,6 +422,45 @@ Amit akkor csomagoltak, amikor senki nem volt bent, szintén külön sorba kerü
 Dolgozónként állítható a **Dolgozók** lapon; alapból mindenki csomagoló. Aki nem az,
 azt a párosítás figyelmen kívül hagyja: ha ő is bent van, a sor attól még a
 csomagolóké marad.
+
+### Hatékonysági hányados
+
+A három mérőszám külön-külön más nagyságrendű (pl. 1,5 csomag/óra, 8 tétel/óra,
+34 darab/óra), ezért nyersen nem adhatók össze — a darab elnyomná a többit. Helyette
+**munkapont**:
+
+```
+pont = POINTS_PER_ORDER × csomag + POINTS_PER_ITEM × tétel + POINTS_PER_UNIT × darab
+hányados = pont / óra
+```
+
+Mögötte az a gondolat, hogy egy csomag elindítása (doboz, címke, lezárás) a
+legdrágább, egy új terméksor megkeresése közepesen, egy további darab ugyanabból
+pedig alig kerül munkába. A súlyok környezeti változóval hangolhatók, ha a valós
+számok mást mutatnak. A nyers csomag/óra, tétel/óra és darab/óra oszlopok végig
+láthatók mellette, hogy a hányados ne takarja el, miből áll össze.
+
+### Pénzbeli kimutatás
+
+**Költség** = a dolgozó saját órabére (`employee_rates`, előzménnyel) +
+`OVERHEAD_HUF_PER_HOUR` rezsi, óránként. Közös sornál mindenki ideje számít, tehát
+két ember két órája négy óra bérköltség. Mivel az órabér az előzményből oldódik fel,
+egy későbbi emelés nem írja át a régi műszakok költségét.
+
+**Bevétel** csak akkor jelenik meg, ha az export tartalmaz árat. Az oszlopot
+automatikusan keressük, vagy megadható az `ORDER_VALUE_COLUMN` változóval. Ha nincs
+ár, **nem találunk ki bevételt**: a felület a költségoldalt mutatja
+(`Ft/csomag`), és kiírja, mit kell beállítani.
+
+Ezek becsült viszonyszámok, nem könyvelési adatok: a rezsi átalány, a közös munka
+nincs személyekre bontva, és a bizonytalan időszakok kimaradnak. A pénzoldalt
+ugyanaz a `SALARY_ENABLED` kapcsoló rejti el, mint a bérszámítást.
+
+### Műszakonkénti bontás
+
+A heti/havi összesítés alatt naponkénti bontás is van, ugyanazzal a logikával.
+Egy időszak ahhoz a naphoz tartozik, amelyiken lezárult, ezért a napok összege
+mindig pontosan kiadja az összesítést — erre teszt is van.
 
 ### Mit mutat a fül
 

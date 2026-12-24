@@ -265,3 +265,70 @@ def test_a_nemitas_idempotens_es_nem_halkit_tul():
     naplozo.setLevel(logging.INFO)
     shoptet.silence_http_logging()
     assert naplozo.level == logging.WARNING
+
+
+# --------------------------------------------------------------------------
+# A csomag értéke (ha az export tartalmaz árat)
+# --------------------------------------------------------------------------
+def test_ar_nelkul_nincs_ertek():
+    rendeles = shoptet.parse_export(csv_bytes(["A1;2026-12-01;Csomagolva;X;R1;3"]))[0]
+    assert rendeles.value is None  # soha nem becslünk
+
+
+def test_az_ar_oszlop_automatikusan_megtalalodik():
+    nyers = (
+        "code;date;statusName;itemName;itemCode;itemAmount;itemPriceWithVat\r\n"
+        "A1;2026-12-01;Csomagolva;Ellenállás;R1;50;12,5\r\n"
+        "A1;2026-12-01;Csomagolva;Szállítás;SHIPPING_X;1;1500\r\n"
+    ).encode()
+    rendeles = shoptet.parse_export(nyers)[0]
+
+    assert rendeles.value == 625.0  # 50 × 12,5; a szállítás nem termék
+    assert rendeles.item_count == 1
+
+
+def test_magyar_es_angol_szamformatum():
+    assert shoptet._parse_money("1 234,56") == 1234.56
+    assert shoptet._parse_money("1234.56") == 1234.56
+    assert shoptet._parse_money("1.234,56") == 1234.56
+    assert shoptet._parse_money("12 500 Ft") == 12500.0
+    assert shoptet._parse_money("") is None
+    assert shoptet._parse_money("nincs") is None
+
+
+def test_az_ar_oszlop_nevet_meg_lehet_adni(monkeypatch):
+    from app.config import settings
+
+    object.__setattr__(settings, "order_value_column", "sajatar")
+    try:
+        nyers = (
+            "code;date;statusName;itemName;itemCode;itemAmount;itemPrice;sajatAr\r\n"
+            "A1;2026-12-01;Csomagolva;X;R1;2;999;100\r\n"
+        ).encode()
+        # A megadott oszlop nyer, nem az automatikusan talált itemPrice.
+        assert shoptet.parse_export(nyers)[0].value == 200.0
+    finally:
+        object.__setattr__(settings, "order_value_column", "")
+
+
+def test_sorertek_oszlop_eseten_nem_szorzunk():
+    from app.config import settings
+
+    object.__setattr__(settings, "order_value_is_line_total", True)
+    try:
+        nyers = (
+            "code;date;statusName;itemName;itemCode;itemAmount;itemTotalPrice\r\n"
+            "A1;2026-12-01;Csomagolva;X;R1;50;625\r\n"
+        ).encode()
+        assert shoptet.parse_export(nyers)[0].value == 625.0
+    finally:
+        object.__setattr__(settings, "order_value_is_line_total", False)
+
+
+def test_xml_bol_is_kiolvassuk_az_arat():
+    xml = """<?xml version="1.0"?><orders><order>
+      <code>A1</code><date>2026-12-01</date><statusName>Csomagolva</statusName>
+      <orderItem><itemName>X</itemName><itemCode>R1</itemCode>
+        <itemAmount>3</itemAmount><itemPriceWithVat>100</itemPriceWithVat></orderItem>
+    </order></orders>"""
+    assert shoptet.parse_export(xml.encode())[0].value == 300.0
