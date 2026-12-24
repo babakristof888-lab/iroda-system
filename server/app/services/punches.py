@@ -291,6 +291,9 @@ def ingest_events(
     accepted: list[str] = []
     duplicates: list[str] = []
     errors: list[EventError] = []
+    # A ténylegesen beszúrt bélyegzések – az irányszámítás után ebből derül
+    # ki, volt-e köztük érvényes be- vagy kilépés.
+    inserted: list[Punch] = []
     # Dolgozónként a legkorábbi most beszúrt időpont – innen kell újraszámolni.
     affected: dict[int, datetime] = {}
 
@@ -337,6 +340,7 @@ def ingest_events(
             continue
 
         accepted.append(event.event_uuid)
+        inserted.append(punch)
         if employee_id is not None:
             current = affected.get(employee_id)
             affected[employee_id] = ts_utc if current is None else min(current, ts_utc)
@@ -347,7 +351,32 @@ def ingest_events(
         recalculate_directions(db, employee_id, from_ts)
 
     db.commit()
+    _request_export_if_effective(inserted)
     return EventIngestResponse(accepted=accepted, duplicates=duplicates, errors=errors)
+
+
+def _request_export_if_effective(punches: list[Punch]) -> None:
+    """Érvényes be- vagy kilépés után Shoptet-exportot kérünk.
+
+    Csak az irányszámítás UTÁN dönthető el, mi volt érvényes: a debounce-olt
+    esemény iránya None marad, az ismeretlen kártyásé pedig dolgozó nélkül
+    marad. Egyik sem indít exportot.
+
+    A hívás nem blokkol és nem dobhat kivételt – a gateway válasza nem
+    múlhat azon, elérhető-e épp a Shoptet.
+    """
+    effective = any(
+        punch.employee_id is not None and punch.direction in ("IN", "OUT")
+        for punch in punches
+    )
+    if not effective:
+        return
+    try:
+        from .export_worker import request_export
+
+        request_export()
+    except Exception:  # noqa: BLE001 - a bélyegzés feldolgozását nem buktathatja el
+        log.exception("Nem sikerült exportot kérni a bélyegzés után")
 
 
 # --------------------------------------------------------------------------

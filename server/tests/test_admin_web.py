@@ -226,7 +226,15 @@ def test_riport_csv_export_bom_es_pontosvesszo(admin, gateway):
 
 
 def test_kornyezet_csv_export(admin, gateway):
-    gateway.env([env_reading("2026-09-01T08:00:00+02:00", "2026-09-01T09:00:00+02:00")])
+    # A 720 órás ablak a MOSTHOZ képest néz vissza, ezért a mérés is ahhoz igazodik.
+    from datetime import timedelta
+
+    from app.timeutil import to_local, utcnow
+
+    kezdet = (utcnow() - timedelta(hours=2)).replace(minute=0, second=0, microsecond=0)
+    gateway.env(
+        [env_reading(to_local(kezdet).isoformat(), to_local(kezdet + timedelta(hours=1)).isoformat())]
+    )
     response = admin.get("/environment/export?hours=720")
 
     assert response.status_code == 200

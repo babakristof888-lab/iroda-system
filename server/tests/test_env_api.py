@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from sqlalchemy import func, select
 
 from app.config import MAX_READINGS_PER_BATCH
@@ -140,10 +142,22 @@ def test_kuszobon_beluli_ertekre_nincs_riasztas(gateway):
 
 
 def test_env_series_vegpont(gateway, client):
+    """A sorozat a MOSTHOZ képest visszafelé néz, ezért a mérések is ahhoz
+    igazodnak -- fix dátummal a teszt néhány hónap múlva magától elbukna."""
+    from app.timeutil import to_local, utcnow
+
+    masodik_kezdet = (utcnow() - timedelta(hours=2)).replace(minute=0, second=0, microsecond=0)
+    elso_kezdet = masodik_kezdet - timedelta(hours=1)
+
+    def iso(pillanat):
+        return to_local(pillanat).isoformat()
+
     gateway.env(
         [
-            env_reading(START, END, temp_avg=22.0),
-            env_reading("2026-09-01T09:00:00+02:00", "2026-09-01T10:00:00+02:00", temp_avg=23.0),
+            env_reading(iso(elso_kezdet), iso(masodik_kezdet), temp_avg=22.0),
+            env_reading(
+                iso(masodik_kezdet), iso(masodik_kezdet + timedelta(hours=1)), temp_avg=23.0
+            ),
         ]
     )
 
@@ -155,7 +169,7 @@ def test_env_series_vegpont(gateway, client):
     assert body["hours"] == 720
     assert [point["temp_avg"] for point in body["points"]] == [22.0, 23.0]
     # A grafikon lokális időt kap, hogy a tengely olvasható legyen.
-    assert body["points"][0]["ts"].startswith("2026-09-01T08:00:00+02:00")
+    assert body["points"][0]["ts"] == iso(elso_kezdet)
 
 
 def test_env_series_hitelesitest_igenyel(client):

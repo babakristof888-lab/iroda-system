@@ -6,7 +6,8 @@ Jinja2==3.1.5
 python-multipart==0.0.20
 itsdangerous==2.2.0
 bcrypt==4.2.1
+# A Shoptet-export letöltéséhez (és a tesztek HTTP kliense is ez).
+httpx==0.28.1
 
 # Tesztekhez (a Railway build is telepíti, elhanyagolható méret)
 pytest==8.3.4
-httpx==0.28.1

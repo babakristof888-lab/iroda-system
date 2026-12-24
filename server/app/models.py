@@ -188,6 +188,105 @@ class Gateway(Base):
     bme_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
 
+class ShoptetExport(Base):
+    """Egy Shoptet-export futása.
+
+    Az időszakok egysége két egymást követő SIKERES export között van, ezért
+    a hibás futásokat is eltároljuk: abból látszik, hogy miért hosszabb egy
+    időszak a szokásosnál.
+    """
+
+    __tablename__ = "shoptet_exports"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 'ok' | 'error'
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    # Már tisztított szöveg: az EXPORT link soha nem kerülhet bele.
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    order_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # 'punch' | 'manual'
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False, default="punch")
+
+    __table_args__ = (Index("ix_shoptet_exports_started", "started_at"),)
+
+
+class ShoptetOrderState(Base):
+    """Egy rendelés utolsó ismert állapota.
+
+    Vevői adatot (név, cím, e-mail, telefon) nem tárolunk, akkor sem, ha az
+    exportban benne van – csak a rendelésszámot, az állapotot és a leadás
+    dátumát.
+    """
+
+    __tablename__ = "shoptet_order_states"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    last_status: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    is_packed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    order_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    first_seen_export_id: Mapped[int | None] = mapped_column(
+        ForeignKey("shoptet_exports.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
+class PackedOrder(Base):
+    """Egy rendelés, amelyik csomagolttá vált.
+
+    Az `order_code` UNIQUE: ugyanaz a rendelés az adatbázis szintjén sem
+    számíthat kétszer, akkor sem, ha később visszaállítják, majd újra
+    csomagolt lesz.
+
+    Azt, hogy KIHEZ tartozik, szándékosan nem tároljuk – mindig a
+    work_sessions alapján számoljuk. Így egy utólag javított vagy késve
+    érkező bélyegzés után is helyes marad.
+    """
+
+    __tablename__ = "packed_orders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    # Az időszak, amelyikben csomagolttá vált: (prev_export, export].
+    prev_export_id: Mapped[int | None] = mapped_column(
+        ForeignKey("shoptet_exports.id", ondelete="SET NULL"), nullable=True
+    )
+    export_id: Mapped[int] = mapped_column(
+        ForeignKey("shoptet_exports.id", ondelete="CASCADE"), nullable=False
+    )
+    # tétel = különböző termékek száma, darab = összes mennyiség
+    item_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    unit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    order_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Kitöltve, ha a rendelés eleve csomagoltként bukkant fel és nem dönthető
+    # el, melyik időszakban csomagolták.
+    uncertain_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+    __table_args__ = (Index("ix_packed_orders_export", "export_id"),)
+
+
+class EmployeePackingFlag(Base):
+    """Csomagoló-e a dolgozó.
+
+    Külön tábla, mert az init_db() create_all-t használ, ami meglévő táblához
+    nem ad oszlopot. Sor hiányában a dolgozó csomagolónak számít.
+    """
+
+    __tablename__ = "employee_packing_flags"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    employee_id: Mapped[int] = mapped_column(
+        ForeignKey("employees.id", ondelete="CASCADE"), unique=True, nullable=False
+    )
+    is_packer: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
 class AuditLog(Base):
     """Minden kézi (admin által végzett) módosítás nyoma."""
 

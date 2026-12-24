@@ -26,12 +26,13 @@
 {% for employee, card_count in employees %}
   <form id="emp-{{ employee.id }}" method="post" action="/employees/{{ employee.id }}/edit"></form>
   <form id="emp-toggle-{{ employee.id }}" method="post" action="/employees/{{ employee.id }}/toggle"></form>
+  <form id="emp-packer-{{ employee.id }}" method="post" action="/employees/{{ employee.id }}/packer"></form>
 {% endfor %}
 
 <div class="card p-3 shadow-sm">
   <div class="table-responsive">
     <table class="table align-middle">
-      <thead><tr><th>Név</th><th>Azonosító</th><th>Kártyák</th><th>Állapot</th><th class="text-end">Művelet</th></tr></thead>
+      <thead><tr><th>Név</th><th>Azonosító</th><th>Kártyák</th><th>Állapot</th><th>Csomagoló</th><th class="text-end">Művelet</th></tr></thead>
       <tbody>
         {% for employee, card_count in employees %}
         <tr {% if not employee.active %}class="table-secondary"{% endif %}>
@@ -41,6 +42,16 @@
           <td>
             {% if employee.active %}<span class="badge bg-success">aktív</span>
             {% else %}<span class="badge bg-secondary">inaktív</span>{% endif %}
+          </td>
+          <td>
+            {% if employee.id in non_packers %}
+              <span class="badge bg-secondary">nem</span>
+            {% else %}
+              <span class="badge bg-success">igen</span>
+            {% endif %}
+            <button class="btn btn-sm btn-link p-0 ms-1" type="submit" form="emp-packer-{{ employee.id }}">
+              váltás
+            </button>
           </td>
           <td class="text-end text-nowrap">
             <button class="btn btn-sm btn-outline-primary" type="submit" form="emp-{{ employee.id }}">Mentés</button>
@@ -53,13 +64,15 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="5" class="text-muted">Még nincs felvett dolgozó.</td></tr>
+        <tr><td colspan="6" class="text-muted">Még nincs felvett dolgozó.</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
   <p class="small text-muted mb-0">
     A dolgozókat nem lehet törölni, csak inaktiválni – a hozzájuk tartozó munkaügyi adat megmarad.
+    Aki nem csomagoló, azt a Hatékonyság fül párosítása figyelmen kívül hagyja: ha ő is bent van,
+    a sor attól még a csomagolóké marad.
   </p>
 </div>
 {% endblock %}
