@@ -260,6 +260,9 @@ class PackedOrder(Base):
     # tétel = különböző termékek száma, darab = összes mennyiség
     item_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     unit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # A csomag értéke forintban, ha az export tartalmaz árat. NULL, ha nincs:
+    # ilyenkor a felület a költségoldalt mutatja, bevételt nem talál ki.
+    order_value: Mapped[float | None] = mapped_column(Float, nullable=True)
     order_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Kitöltve, ha a rendelés eleve csomagoltként bukkant fel és nem dönthető
     # el, melyik időszakban csomagolták.

@@ -26,6 +26,26 @@ MAX_READINGS_PER_BATCH = 200
 # besorolása elcsúszna.
 BOUNDARY_TOLERANCE_SECONDS = 300
 
+# A hatékonysági hányados súlyai. A három mérőszám külön-külön más
+# nagyságrendű, ezért nem adhatók össze nyersen: egy csomag elindítása
+# (doboz, címke, lezárás) a legdrágább, egy új terméksor megkeresése
+# közepesen, egy további darab ugyanabból alig kerül munkába.
+DEFAULT_POINTS_PER_ORDER = 10
+DEFAULT_POINTS_PER_ITEM = 3
+DEFAULT_POINTS_PER_UNIT = 1
+
+# Ezekben az oszlopokban keressük a csomag értékét, ha nincs megadva a név.
+ORDER_VALUE_COLUMN_CANDIDATES = (
+    "itemtotalpricewithvat",
+    "itemtotalprice",
+    "totalpricewithvat",
+    "totalprice",
+    "itempricewithvat",
+    "itemprice",
+    "pricewithvat",
+    "price",
+)
+
 # Csomagoltnak számító Shoptet-állapotok. A KÉRDŐÍV a Csomagolva után jön.
 DEFAULT_PACKED_STATUSES = "Csomagolva,KÉRDŐÍV"
 
@@ -114,6 +134,12 @@ class Settings:
     export_url: str
     export_delay_seconds: int
     packed_statuses: tuple[str, ...]
+    overhead_huf_per_hour: int
+    points_per_order: int
+    points_per_item: int
+    points_per_unit: int
+    order_value_column: str
+    order_value_is_line_total: bool
     gateway_offline_minutes: int
     version: str = VERSION
     tz: ZoneInfo = field(init=False)
@@ -124,6 +150,10 @@ class Settings:
         except Exception:
             tz = ZoneInfo(DEFAULT_TZ)
         object.__setattr__(self, "tz", tz)
+
+    @property
+    def points_configured(self) -> bool:
+        return (self.points_per_order + self.points_per_item + self.points_per_unit) > 0
 
     @property
     def export_configured(self) -> bool:
@@ -183,6 +213,16 @@ def load_settings() -> Settings:
         # Shoptet késve frissíti az exportot, ezzel kód nélkül állítható.
         export_delay_seconds=_env_int("EXPORT_DELAY_SECONDS", 0),
         packed_statuses=_parse_statuses(_env_str("PACKED_STATUSES")),
+        # A dolgozó órabérére rakódó rezsi (fűtés, járulékok, eszközök).
+        overhead_huf_per_hour=_env_int("OVERHEAD_HUF_PER_HOUR", 1000),
+        points_per_order=_env_int("POINTS_PER_ORDER", DEFAULT_POINTS_PER_ORDER),
+        points_per_item=_env_int("POINTS_PER_ITEM", DEFAULT_POINTS_PER_ITEM),
+        points_per_unit=_env_int("POINTS_PER_UNIT", DEFAULT_POINTS_PER_UNIT),
+        # Melyik exportoszlopból jön a csomag értéke. Üresen hagyva a
+        # ORDER_VALUE_COLUMN_CANDIDATES listából keressük meg automatikusan.
+        order_value_column=_env_str("ORDER_VALUE_COLUMN").strip().lower(),
+        # Az oszlop a sor teljes értéke-e, vagy egységár (akkor × mennyiség).
+        order_value_is_line_total=_env_bool("ORDER_VALUE_IS_LINE_TOTAL", False),
         # Csak alapértelmezés: az a dolgozó számol vele, akinek nincs saját
         # órabér-sora az employee_rates táblában.
         hourly_rate=_env_int("HOURLY_RATE", 2000),

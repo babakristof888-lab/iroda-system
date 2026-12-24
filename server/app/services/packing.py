@@ -182,6 +182,7 @@ def store_export(
                         export_id=export.id,
                         item_count=order.item_count,
                         unit_count=order.unit_count,
+                        order_value=order.value,
                         order_date=order.order_date,
                         uncertain_reason=uncertain_reason,
                     )
