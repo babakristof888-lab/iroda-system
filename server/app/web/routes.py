@@ -30,6 +30,8 @@ from ..services import env_readings as env_service
 from ..services import gateways as gateway_service
 from ..services import punches as punch_service
 from ..services import reports as report_service
+from ..services import efficiency as efficiency_service
+from ..services import packing as packing_service
 from ..services import salary as salary_service
 from ..services import stats as stats_service
 from ..timeutil import (
@@ -188,7 +190,12 @@ def employees_page(
     return render(
         request,
         "employees.html",
-        {"employees": rows, "message": msg, "error": err},
+        {
+            "employees": rows,
+            "non_packers": packing_service.packer_ids(db),
+            "message": msg,
+            "error": err,
+        },
     )
 
 
@@ -501,6 +508,105 @@ def reports_export(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+# --------------------------------------------------------------------------
+# Hatékonyság
+# --------------------------------------------------------------------------
+@router.get("/efficiency", response_class=HTMLResponse)
+def efficiency_page(
+    request: Request,
+    mode: str = Query(default="week"),
+    anchor: str = Query(default=""),
+    msg: str | None = None,
+    err: str | None = None,
+    db: Session = Depends(get_db),
+    _: str = Depends(require_admin),
+) -> HTMLResponse:
+    """Csomagolási hatékonyság: ki mennyit csomagol óránként."""
+    period = stats_service.parse_period(mode, anchor)
+    summary = efficiency_service.efficiency_for(db, period.first, period.last)
+    last = packing_service.last_export(db)
+
+    return render(
+        request,
+        "efficiency.html",
+        {
+            "period": period,
+            "prev_anchor": period.shifted(-1).anchor.isoformat(),
+            "next_anchor": period.shifted(1).anchor.isoformat(),
+            "anchor": period.anchor.isoformat(),
+            "inside": efficiency_service.who_is_in_now(db),
+            "summary": summary,
+            "last_export": last,
+            "last_ok_export": packing_service.last_successful_export(db),
+            "last_failed": last is not None and last.status == "error",
+            "export_configured": settings.export_configured,
+            "size_labels": efficiency_service.SIZE_LABELS,
+            "size_order": [
+                efficiency_service.SIZE_SMALL,
+                efficiency_service.SIZE_MEDIUM,
+                efficiency_service.SIZE_LARGE,
+            ],
+            "message": msg,
+            "error": err,
+        },
+    )
+
+
+@router.post("/efficiency/run-export")
+def efficiency_run_export(
+    mode: str = Form(default="week"),
+    anchor: str = Form(default=""),
+    _: str = Depends(require_admin),
+) -> RedirectResponse:
+    """Kézi export próbához. A hibaüzenet soha nem tartalmazza a linket."""
+    back = f"/efficiency?mode={mode}&anchor={anchor}"
+
+    from ..services.export_worker import run_now
+    from ..services.shoptet import ExportError
+
+    try:
+        outcome = run_now(trigger="manual")
+    except ExportError as exc:
+        return _back(back, error=str(exc))
+
+    if not outcome.ok:
+        return _back(back, error=outcome.error_message or "Az export nem sikerült.")
+    return _back(
+        back,
+        message=(
+            f"Export kész: {outcome.order_count} rendelés, "
+            f"{outcome.packed_count} újonnan csomagolt."
+        ),
+    )
+
+
+@router.post("/employees/{employee_id}/packer")
+def employee_packer_toggle(
+    employee_id: int,
+    db: Session = Depends(get_db),
+    actor: str = Depends(require_admin),
+) -> RedirectResponse:
+    """Csomagoló-e a dolgozó. Aki nem az, kimarad a párosításból."""
+    employee = db.get(Employee, employee_id)
+    if employee is None:
+        return _back("/employees", error="Nincs ilyen dolgozó")
+
+    before = packing_service.is_packer(db, employee_id)
+    packing_service.set_packer(db, employee_id, not before, actor=actor)
+    audit.record(
+        db,
+        "toggle_packer",
+        "employee",
+        employee_id,
+        before={"is_packer": before},
+        after={"is_packer": not before},
+        actor=actor,
+    )
+    db.commit()
+    allapot = "csomagoló" if not before else "nem csomagoló"
+    return _back("/employees", message=f"{employee.name} mostantól {allapot}")
 
 
 # --------------------------------------------------------------------------
