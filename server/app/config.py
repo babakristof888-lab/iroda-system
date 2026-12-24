@@ -20,6 +20,15 @@ VERSION = "1.0.0"
 MAX_EVENTS_PER_BATCH = 500
 MAX_READINGS_PER_BATCH = 200
 
+# Az időszakhatárok tűrése. Az export a bélyegzés UTÁN fut le, ezért a
+# határok közelében nem nézzük, ki volt bent. A letöltés késleltetése és az
+# újrapróbálkozás együtt ezen belül kell maradjon, különben az időszak
+# besorolása elcsúszna.
+BOUNDARY_TOLERANCE_SECONDS = 300
+
+# Csomagoltnak számító Shoptet-állapotok. A KÉRDŐÍV a Csomagolva után jön.
+DEFAULT_PACKED_STATUSES = "Csomagolva,KÉRDŐÍV"
+
 # BME280 fizikai mérési tartományai – ezen kívül eső érték hibás mérés.
 TEMP_RANGE = (-40.0, 85.0)
 HUM_RANGE = (0.0, 100.0)
@@ -55,6 +64,12 @@ def _env_bool(name: str, default: bool) -> bool:
     if not raw:
         return default
     return raw in ("1", "true", "yes", "on", "igen")
+
+
+def _parse_statuses(raw: str) -> tuple[str, ...]:
+    """A csomagoltnak számító állapotok vesszővel elválasztva."""
+    text = raw.strip() or DEFAULT_PACKED_STATUSES
+    return tuple(part.strip() for part in text.split(",") if part.strip())
 
 
 def _parse_clock(raw: str, default: tuple[int, int]) -> tuple[int, int]:
@@ -94,6 +109,11 @@ class Settings:
     env_alerts_enabled: bool
     salary_enabled: bool
     hourly_rate: int
+    # A Shoptet-export linkje. TITKOS: nem kerülhet naplóba, hibaüzenetbe
+    # vagy a felületre. A repó nyilvános.
+    export_url: str
+    export_delay_seconds: int
+    packed_statuses: tuple[str, ...]
     gateway_offline_minutes: int
     version: str = VERSION
     tz: ZoneInfo = field(init=False)
@@ -104,6 +124,20 @@ class Settings:
         except Exception:
             tz = ZoneInfo(DEFAULT_TZ)
         object.__setattr__(self, "tz", tz)
+
+    @property
+    def export_configured(self) -> bool:
+        return bool(self.export_url)
+
+    @property
+    def export_deadline_seconds(self) -> int:
+        """Meddig próbálkozhat egy export a kiváltó bélyegzéstől számítva.
+
+        A tűrésen belül kell maradnia: ha a letöltés ennél tovább tart, az
+        időszak besorolása csúszna el, ezért inkább feladjuk és megvárjuk a
+        következő bélyegzést.
+        """
+        return BOUNDARY_TOLERANCE_SECONDS
 
     @property
     def auto_close_label(self) -> str:
@@ -144,6 +178,11 @@ def load_settings() -> Settings:
         hum_max_alert=_env_float("HUM_MAX_ALERT", 65.0),
         env_alerts_enabled=_env_bool("ENV_ALERTS_ENABLED", True),
         salary_enabled=_env_bool("SALARY_ENABLED", True),
+        export_url=_env_str("EXPORT"),
+        # Mennyit várjon a szál a bélyegzés után az első próba előtt. Ha a
+        # Shoptet késve frissíti az exportot, ezzel kód nélkül állítható.
+        export_delay_seconds=_env_int("EXPORT_DELAY_SECONDS", 0),
+        packed_statuses=_parse_statuses(_env_str("PACKED_STATUSES")),
         # Csak alapértelmezés: az a dolgozó számol vele, akinek nincs saját
         # órabér-sora az employee_rates táblában.
         hourly_rate=_env_int("HOURLY_RATE", 2000),
