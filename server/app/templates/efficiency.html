@@ -138,6 +138,135 @@
   </p>
 </div>
 
+{# ---------- Csomagkereső ---------- #}
+<div class="card p-3 shadow-sm mb-4">
+  <h5 class="mb-1">Csomag keresése</h5>
+  <p class="small text-muted">
+    Írd be a rendelésszámot, és megmondja, melyik napon lett csomagolva, és ki volt
+    akkor bent. A válasz a bélyegzésekből számolódik, nem tárolt hozzárendelésből –
+    ezért egy utólag javított bélyegzés után is helyes marad.
+  </p>
+
+  <form method="get" action="/efficiency" class="row g-2 align-items-end">
+    <input type="hidden" name="mode" value="{{ period.mode }}">
+    <input type="hidden" name="anchor" value="{{ anchor }}">
+    <div class="col-md-5">
+      <label class="form-label small" for="f-order">Rendelésszám</label>
+      <input class="form-control" id="f-order" name="order" value="{{ order_query }}"
+             placeholder="pl. 2026001" autocomplete="off">
+    </div>
+    <div class="col-md-3">
+      <button class="btn btn-primary w-100" type="submit">Keresés</button>
+    </div>
+    {% if order_query %}
+    <div class="col-md-2">
+      <a class="btn btn-outline-secondary w-100"
+         href="/efficiency?mode={{ period.mode }}&anchor={{ anchor }}">Törlés</a>
+    </div>
+    {% endif %}
+  </form>
+
+  {% if lookup %}
+  <hr class="my-3">
+
+  {% if not lookup.found %}
+    <div class="alert alert-secondary mb-0">
+      Nincs <strong>{{ lookup.query }}</strong> rendelésszám az exportban.
+      {% if lookup.suggestions %}
+        <div class="small mt-2">
+          Hasonlók:
+          {% for jelolt in lookup.suggestions %}
+            <a class="me-2" href="/efficiency?mode={{ period.mode }}&anchor={{ anchor }}&order={{ jelolt }}">
+              <code>{{ jelolt }}</code>
+            </a>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </div>
+
+  {% elif lookup.status == "not_packed" %}
+    <div class="alert alert-secondary mb-0">
+      A <strong>{{ lookup.order_code }}</strong> rendelés ismert, de még nem vált
+      csomagolttá. Jelenlegi állapota: <strong>{{ lookup.last_status or "ismeretlen" }}</strong>.
+    </div>
+
+  {% elif lookup.status == "baseline" %}
+    <div class="alert alert-secondary mb-0">
+      A <strong>{{ lookup.order_code }}</strong> rendelés már a mérés indulásakor
+      csomagolt volt, ezért senkihez nem tartozik.
+    </div>
+
+  {% else %}
+    <div class="row g-3">
+      <div class="col-md-4">
+        <div class="border rounded p-3 h-100">
+          <div class="text-muted small">Csomagolva</div>
+          <div class="fs-5 fw-semibold">
+            {% if lookup.packed_day %}{{ lookup.packed_day.isoformat() }}{% else %}—{% endif %}
+          </div>
+          {% if lookup.interval %}
+          <div class="small text-muted mt-1">
+            {{ lookup.interval.start|dt("%H:%M") }} – {{ lookup.interval.end|dt("%H:%M") }} között
+          </div>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="col-md-5">
+        <div class="border rounded p-3 h-100
+                    {% if lookup.status == 'packed' %}border-success{% endif %}">
+          <div class="text-muted small">Ki volt akkor bent</div>
+          {% if lookup.status == "packed" %}
+            <div class="fs-5 fw-semibold text-success">{{ lookup.who }}</div>
+            {% if lookup.names|length > 1 %}
+              <div class="small text-muted mt-1">
+                Együtt dolgoztak, ezért nem lehet megmondani, melyikük csomagolta.
+              </div>
+            {% endif %}
+          {% elif lookup.status == "nobody" %}
+            <div class="fs-5 fw-semibold text-muted">Senki</div>
+            <div class="small text-muted mt-1">
+              Ebben az időszakban senki nem volt bejelentkezve.
+            </div>
+          {% else %}
+            <div class="fs-5 fw-semibold text-warning-emphasis">Bizonytalan</div>
+            <div class="small text-muted mt-1">
+              {% if lookup.uncertain_reason == "eleve_csomagolt" %}
+                Ez a rendelés eleve csomagoltként bukkant fel az exportban, ezért nem
+                köthető időszakhoz.
+              {% elif lookup.uncertain_reason == "automatikus_zaras" %}
+                Az időszakkal átfed egy automatikusan lezárt munkamenet, ezért nem tudjuk,
+                ki volt valójában bent.
+              {% else %}
+                Az időszak alatt változott, ki van bent, ezért nem köthető egy emberhez.
+              {% endif %}
+              {% if lookup.who %}
+                <div class="mt-1">Az időszakban érintett: {{ lookup.who }}</div>
+              {% endif %}
+            </div>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="col-md-3">
+        <div class="border rounded p-3 h-100">
+          <div class="text-muted small">A csomag</div>
+          <div class="fw-semibold">{{ lookup.item_count }} tétel · {{ lookup.unit_count }} darab</div>
+          {% if money_enabled and lookup.order_value is not none %}
+            <div class="small text-muted mt-1">
+              érték {{ lookup.order_value|round|int|ft }} Ft
+            </div>
+          {% endif %}
+          {% if lookup.order_date %}
+            <div class="small text-muted mt-1">leadva {{ lookup.order_date|dt("%Y-%m-%d") }}</div>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  {% endif %}
+  {% endif %}
+</div>
+
 {# ---------- A sorok ---------- #}
 {% if summary.rows %}
 <div class="card p-3 shadow-sm mb-4">

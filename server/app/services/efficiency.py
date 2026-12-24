@@ -14,13 +14,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..config import BOUNDARY_TOLERANCE_SECONDS, settings
-from ..models import Employee, PackedOrder, ShoptetExport, WorkSession
+from ..models import Employee, PackedOrder, ShoptetExport, ShoptetOrderState, WorkSession
 from ..timeutil import local_date_of, local_range_bounds_utc, utcnow
 from .salary import RateResolver
 from .packing import packer_ids, successful_exports_between
@@ -132,6 +132,51 @@ def _has_auto_closed_overlap(
     return any(session.employee_id not in excluded for session in sessions)
 
 
+def build_interval(
+    db: Session,
+    previous: ShoptetExport,
+    current: ShoptetExport,
+    excluded: set[int] | None = None,
+    rates: RateResolver | None = None,
+    orders: list[PackedOrder] | None = None,
+) -> Interval:
+    """Egy időszak két egymást követő sikeres export között.
+
+    Egy helyen van, hogy a kimutatás és a csomagkereső pontosan ugyanazt
+    számolja – két külön megvalósítás előbb-utóbb elcsúszna egymástól.
+    """
+    excluded = packer_ids(db) if excluded is None else excluded
+    rates = RateResolver(db) if rates is None else rates
+    tolerance = timedelta(seconds=BOUNDARY_TOLERANCE_SECONDS)
+
+    start, end = previous.started_at, current.started_at
+    core_start, core_end = start + tolerance, end - tolerance
+    if core_start >= core_end:
+        # Két export túl közel: a középpontot nézzük.
+        middle = start + (end - start) / 2
+        core_start = core_end = middle
+
+    employee_ids, reason = _presence(db, core_start, core_end, excluded)
+    if reason is None and _has_auto_closed_overlap(db, start, end, excluded):
+        reason = UNCERTAIN_AUTO_CLOSED
+
+    napi_datum = local_date_of(start)
+    ora_dij = sum(
+        rates.resolve(employee_id, napi_datum)[0] + settings.overhead_huf_per_hour
+        for employee_id in employee_ids
+    )
+
+    return Interval(
+        start=start,
+        end=end,
+        export_id=current.id,
+        employee_ids=employee_ids,
+        uncertain_reason=reason,
+        orders=orders or [],
+        cost_per_hour=ora_dij,
+    )
+
+
 def build_intervals(db: Session, first: date, last: date) -> list[Interval]:
     """A kért lokális dátumtartományra eső időszakok.
 
@@ -144,7 +189,6 @@ def build_intervals(db: Session, first: date, last: date) -> list[Interval]:
         return []
 
     excluded = packer_ids(db)
-    tolerance = timedelta(seconds=BOUNDARY_TOLERANCE_SECONDS)
     # Az órabér dolgozónként és naponként oldódik fel az előzményből, ezért
     # egy későbbi emelés nem írja át a régi műszakok költségét.
     rates = RateResolver(db)
@@ -159,33 +203,14 @@ def build_intervals(db: Session, first: date, last: date) -> list[Interval]:
     for previous, current in zip(exports, exports[1:]):
         if not (first_utc <= current.started_at <= last_utc):
             continue
-
-        start, end = previous.started_at, current.started_at
-        core_start, core_end = start + tolerance, end - tolerance
-        if core_start >= core_end:
-            # Két export túl közel: a középpontot nézzük.
-            middle = start + (end - start) / 2
-            core_start = core_end = middle
-
-        employee_ids, reason = _presence(db, core_start, core_end, excluded)
-        if reason is None and _has_auto_closed_overlap(db, start, end, excluded):
-            reason = UNCERTAIN_AUTO_CLOSED
-
-        napi_datum = local_date_of(start)
-        ora_dij = sum(
-            rates.resolve(employee_id, napi_datum)[0] + settings.overhead_huf_per_hour
-            for employee_id in employee_ids
-        )
-
         intervals.append(
-            Interval(
-                start=start,
-                end=end,
-                export_id=current.id,
-                employee_ids=employee_ids,
-                uncertain_reason=reason,
+            build_interval(
+                db,
+                previous,
+                current,
+                excluded=excluded,
+                rates=rates,
                 orders=orders_by_export.get(current.id, []),
-                cost_per_hour=ora_dij,
             )
         )
     return intervals
@@ -527,3 +552,129 @@ def who_is_in_now(db: Session) -> list[dict]:
         }
         for session, employee in db.execute(query).all()
     ]
+
+
+# --------------------------------------------------------------------------
+# Csomagkereső: ki csomagolta ezt a rendelést?
+# --------------------------------------------------------------------------
+LOOKUP_PACKED = "packed"
+LOOKUP_UNCERTAIN = "uncertain"
+LOOKUP_NOBODY = "nobody"
+LOOKUP_BASELINE = "baseline"
+LOOKUP_NOT_PACKED = "not_packed"
+LOOKUP_UNKNOWN = "unknown"
+
+
+@dataclass
+class OrderLookup:
+    """Egy keresett rendelés: mikor lett csomagolt, és ki volt akkor bent."""
+
+    query: str
+    status: str = LOOKUP_UNKNOWN
+    order_code: str | None = None
+    packed_day: date | None = None
+    interval: Interval | None = None
+    names: list[str] = field(default_factory=list)
+    item_count: int | None = None
+    unit_count: int | None = None
+    order_value: float | None = None
+    uncertain_reason: str | None = None
+    last_status: str | None = None
+    order_date: datetime | None = None
+    suggestions: list[str] = field(default_factory=list)
+
+    @property
+    def found(self) -> bool:
+        return self.status != LOOKUP_UNKNOWN
+
+    @property
+    def who(self) -> str:
+        return " + ".join(self.names) if self.names else ""
+
+
+def lookup_order(db: Session, query: str) -> OrderLookup:
+    """Megkeresi, melyik napon és kik csomagolták a megadott rendelést.
+
+    A választ mindig a work_sessions-ből számoljuk, nem tárolt hozzárendelésből,
+    ezért egy utólag javított bélyegzés után ez a keresés is magától helyes lesz.
+    """
+    kereses = (query or "").strip()
+    eredmeny = OrderLookup(query=kereses)
+    if not kereses:
+        return eredmeny
+
+    # Pontos egyezés, kis/nagybetűtől függetlenül.
+    packed = db.scalar(
+        select(PackedOrder).where(func.lower(PackedOrder.order_code) == kereses.lower())
+    )
+    state = db.scalar(
+        select(ShoptetOrderState).where(
+            func.lower(ShoptetOrderState.order_code) == kereses.lower()
+        )
+    )
+
+    if packed is None and state is None:
+        # Nincs pontos találat: ajánljunk hasonlókat, hogy ne kelljen találgatni.
+        eredmeny.suggestions = list(
+            db.scalars(
+                select(ShoptetOrderState.order_code)
+                .where(ShoptetOrderState.order_code.ilike(f"%{kereses}%"))
+                .order_by(ShoptetOrderState.order_code)
+                .limit(8)
+            )
+        )
+        return eredmeny
+
+    if state is not None:
+        eredmeny.order_code = state.order_code
+        eredmeny.last_status = state.last_status
+        eredmeny.order_date = state.order_date
+
+    if packed is None:
+        # Ismerjük a rendelést, de még nem vált csomagolttá a mérés alatt.
+        eredmeny.status = LOOKUP_NOT_PACKED
+        return eredmeny
+
+    eredmeny.order_code = packed.order_code
+    eredmeny.item_count = packed.item_count
+    eredmeny.unit_count = packed.unit_count
+    eredmeny.order_value = packed.order_value
+    eredmeny.uncertain_reason = packed.uncertain_reason
+    if eredmeny.order_date is None:
+        eredmeny.order_date = packed.order_date
+
+    current = db.get(ShoptetExport, packed.export_id)
+    previous = (
+        db.get(ShoptetExport, packed.prev_export_id)
+        if packed.prev_export_id is not None
+        else None
+    )
+    if current is None or previous is None:
+        # Kiindulóponthoz tartozó sor: nincs előző export, nincs időszak.
+        eredmeny.status = LOOKUP_BASELINE
+        return eredmeny
+
+    eredmeny.packed_day = local_date_of(current.started_at)
+    interval = build_interval(db, previous, current)
+    eredmeny.interval = interval
+
+    nevek = {
+        employee.id: employee.name
+        for employee in db.scalars(
+            select(Employee).where(Employee.id.in_(interval.employee_ids or [0]))
+        )
+    }
+    eredmeny.names = [nevek.get(azonosito, "?") for azonosito in interval.employee_ids]
+
+    if packed.uncertain_reason:
+        # Eleve csomagoltként bukkant fel: nem köthető biztosan időszakhoz.
+        eredmeny.status = LOOKUP_UNCERTAIN
+    elif interval.uncertain:
+        eredmeny.status = LOOKUP_UNCERTAIN
+        eredmeny.uncertain_reason = interval.uncertain_reason
+    elif not interval.employee_ids:
+        eredmeny.status = LOOKUP_NOBODY
+    else:
+        eredmeny.status = LOOKUP_PACKED
+
+    return eredmeny
