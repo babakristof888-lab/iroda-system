@@ -21,6 +21,8 @@ from .config import settings
 from .db import StorageError, init_db, set_startup_error
 from .security import AuthRedirect
 from .services import autoclose
+from .services.export_worker import worker as export_worker
+from .services.shoptet import silence_http_logging
 from .web import routes as web_routes
 
 logging.basicConfig(
@@ -28,6 +30,10 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
 )
 log = logging.getLogger("iroda")
+
+# A httpx INFO szinten kiírná minden kérés teljes URL-jét, benne az EXPORT
+# link tokenjével. Induláskor elnémítjuk, nem csak a letöltés pillanatában.
+silence_http_logging()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -49,6 +55,12 @@ def _log_configuration() -> None:
         settings.hum_min_alert,
         settings.hum_max_alert,
     )
+    log.info(
+        "  Shoptet export: %s (késleltetés %d mp)",
+        "beállítva" if settings.export_configured else "NINCS beállítva (EXPORT)",
+        settings.export_delay_seconds,
+    )
+    log.info("  Csomagolt állapotok: %s", ", ".join(settings.packed_statuses))
     if not settings.gateway_api_key:
         log.error("A GATEWAY_API_KEY nincs beállítva – a gateway minden hívása 401-et kap.")
     if not settings.admin_password_hash:
@@ -65,6 +77,9 @@ async def lifespan(app: FastAPI):
     try:
         init_db()
         background = asyncio.create_task(autoclose.run_forever())
+        # A Shoptet-exportot bélyegzés indítja, nem időzítő. A szál külön fut,
+        # hogy a gateway válaszát semmiképp ne lassítsa.
+        export_worker.start()
     except StorageError as exc:
         # Nem crash-loopolunk: a hibát egyszer, érthetően kiírjuk, és a
         # healthcheck 503-mal jelzi, hogy a szolgáltatás nem üzemképes.
@@ -75,6 +90,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        export_worker.stop()
         if background is not None:
             background.cancel()
             try:
