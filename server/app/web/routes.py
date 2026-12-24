@@ -542,6 +542,14 @@ def efficiency_page(
             "last_ok_export": packing_service.last_successful_export(db),
             "last_failed": last is not None and last.status == "error",
             "export_configured": settings.export_configured,
+            # A pénzoldal bérből származik, ezért ugyanaz a kapcsoló rejti el.
+            "money_enabled": settings.salary_enabled,
+            "overhead": settings.overhead_huf_per_hour,
+            "points_weights": (
+                settings.points_per_order,
+                settings.points_per_item,
+                settings.points_per_unit,
+            ),
             "size_labels": efficiency_service.SIZE_LABELS,
             "size_order": [
                 efficiency_service.SIZE_SMALL,
