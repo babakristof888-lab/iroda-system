@@ -44,7 +44,14 @@ A service neve `gleaming-learning`, a projekté „Iroda szerver”.
    (szintén a `railway.json`-ban).
 
 A táblákat az induláskori migráció hozza létre, ha még nem léteznek — nincs
-külön migrációs lépés. Ha a `/data` nem írható, a log egy érthető magyar
+külön migrációs lépés. A `create_all` viszont **meglévő táblához nem ad oszlopot**,
+ezért indulás után összevetjük a modellt a valódi sémával, és a hiányzó oszlopokat
+`ALTER TABLE ... ADD COLUMN`-nal pótoljuk (a hiányzó indexekkel együtt). Minden
+pótlás bekerül a logba.
+
+Amit nem lehet biztonságosan utólag hozzáadni (NOT NULL alapérték nélkül, vagy
+UNIQUE oszlop), azt nem erőltetjük: hangos hibaüzenet jelzi a logban, hogy kézi
+beavatkozás kell. Meglévő oszlopot és adatot a migráció soha nem módosít. Ha a `/data` nem írható, a log egy érthető magyar
 üzenetet ír ki arról, hogy mit kell beállítani, és a healthcheck 503-at ad.
 
 ## Környezeti változók

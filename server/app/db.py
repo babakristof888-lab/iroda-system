@@ -10,7 +10,7 @@ import logging
 import os
 from collections.abc import Iterator
 
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -98,11 +98,117 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False
 startup_error: str | None = None
 
 
+def _literal_default(column) -> str | None:
+    """Egy ALTER TABLE-be írható konstans alapérték, ha van ilyen."""
+    for forras in (column.server_default, column.default):
+        if forras is None:
+            continue
+        ertek = getattr(forras, "arg", None)
+        if ertek is None or callable(ertek):
+            continue
+        if isinstance(ertek, bool):
+            return "1" if ertek else "0"
+        if isinstance(ertek, (int, float)):
+            return str(ertek)
+        if isinstance(ertek, str):
+            maszkolt = ertek.replace("'", "''")
+            return f"'{maszkolt}'"
+    return None
+
+
+def add_missing_columns() -> list[str]:
+    """Pótolja a meglévő táblákból hiányzó oszlopokat.
+
+    A `create_all` csak hiányzó TÁBLÁT hoz létre – meglévőhöz nem ad oszlopot.
+    Emiatt egy új modellmező csendben hiányzik az éles adatbázisból, és minden
+    lekérdezés elhasal rajta. Ezért induláskor összevetjük a modellt a valódi
+    sémával, és `ALTER TABLE ... ADD COLUMN`-nal pótoljuk, ami pótolható.
+
+    Amit nem lehet biztonságosan hozzáadni (NOT NULL alapérték nélkül, vagy
+    UNIQUE oszlop), azt nem erőltetjük: hangosan naplózzuk, hogy kiderüljön,
+    kézi beavatkozás kell.
+    """
+    inspector = inspect(engine)
+    letezo_tablak = set(inspector.get_table_names())
+    hozzaadott: list[str] = []
+
+    with engine.begin() as conn:
+        for tabla in Base.metadata.sorted_tables:
+            if tabla.name not in letezo_tablak:
+                continue  # ezt a create_all hozza létre, teljes sémával
+
+            meglevo = {oszlop["name"] for oszlop in inspector.get_columns(tabla.name)}
+            for oszlop in tabla.columns:
+                if oszlop.name in meglevo:
+                    continue
+
+                tipus = oszlop.type.compile(dialect=engine.dialect)
+                alap = _literal_default(oszlop)
+
+                if oszlop.unique or oszlop.primary_key:
+                    log.error(
+                        "A(z) %s.%s oszlop hiányzik, és UNIQUE/PK lévén nem adható "
+                        "hozzá utólag. Kézi beavatkozás kell.",
+                        tabla.name,
+                        oszlop.name,
+                    )
+                    continue
+
+                if not oszlop.nullable and alap is None:
+                    log.error(
+                        "A(z) %s.%s oszlop hiányzik, és NOT NULL alapérték nélkül "
+                        "nem adható hozzá utólag. Kézi beavatkozás kell.",
+                        tabla.name,
+                        oszlop.name,
+                    )
+                    continue
+
+                ddl = f"ALTER TABLE {tabla.name} ADD COLUMN {oszlop.name} {tipus}"
+                if not oszlop.nullable:
+                    ddl += f" NOT NULL DEFAULT {alap}"
+                elif alap is not None:
+                    ddl += f" DEFAULT {alap}"
+
+                conn.exec_driver_sql(ddl)
+                hozzaadott.append(f"{tabla.name}.{oszlop.name}")
+                log.warning("Hiányzó oszlop pótolva: %s.%s", tabla.name, oszlop.name)
+
+    return hozzaadott
+
+
+def add_missing_indexes() -> list[str]:
+    """Pótolja a meglévő táblákról hiányzó indexeket.
+
+    Ugyanaz a rés, mint az oszlopoknál: a create_all meglévő táblához nem ad
+    indexet sem. Index hiányában nincs hiba, csak lassulás – de jobb pótolni.
+    """
+    inspector = inspect(engine)
+    letezo_tablak = set(inspector.get_table_names())
+    hozzaadott: list[str] = []
+
+    for tabla in Base.metadata.sorted_tables:
+        if tabla.name not in letezo_tablak:
+            continue
+        meglevo = {index["name"] for index in inspector.get_indexes(tabla.name)}
+        for index in tabla.indexes:
+            if index.name in meglevo:
+                continue
+            try:
+                index.create(bind=engine)
+                hozzaadott.append(index.name)
+                log.warning("Hiányzó index pótolva: %s", index.name)
+            except Exception:  # noqa: BLE001 - index hiánya nem állíthatja meg az appot
+                log.exception("A(z) %s index nem hozható létre", index.name)
+    return hozzaadott
+
+
 def init_db() -> None:
-    """Induláskori "migráció": létrehozza a hiányzó táblákat és indexeket."""
+    """Induláskori migráció: táblák, majd a hiányzó oszlopok és indexek."""
     global startup_error
     ensure_storage()
     Base.metadata.create_all(bind=engine)
+    add_missing_columns()
+    add_missing_indexes()
     with engine.connect() as conn:
         mode = conn.execute(text("PRAGMA journal_mode")).scalar()
     startup_error = None
