@@ -17,9 +17,12 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from ..config import BOUNDARY_TOLERANCE_SECONDS
+from decimal import ROUND_HALF_UP, Decimal
+
+from ..config import BOUNDARY_TOLERANCE_SECONDS, settings
 from ..models import Employee, PackedOrder, ShoptetExport, WorkSession
-from ..timeutil import local_range_bounds_utc, utcnow
+from ..timeutil import local_date_of, local_range_bounds_utc, utcnow
+from .salary import RateResolver
 from .packing import packer_ids, successful_exports_between
 
 # Rendelésméret a tételszám (különböző termékek) alapján.
@@ -59,9 +62,20 @@ class Interval:
     def seconds(self) -> int:
         return max(int((self.end - self.start).total_seconds()), 0)
 
+    # A bent lévők óradíja (órabér + rezsi) ebben az időszakban, összesen.
+    cost_per_hour: int = 0
+
     @property
     def uncertain(self) -> bool:
         return self.uncertain_reason is not None
+
+    @property
+    def cost(self) -> int:
+        """Mennyibe került ez az időszak. Közös munkánál mindenki ideje számít."""
+        if self.cost_per_hour <= 0 or self.seconds <= 0:
+            return 0
+        osszeg = Decimal(self.seconds) * Decimal(self.cost_per_hour) / Decimal(3600)
+        return int(osszeg.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
 def _presence(
@@ -131,6 +145,9 @@ def build_intervals(db: Session, first: date, last: date) -> list[Interval]:
 
     excluded = packer_ids(db)
     tolerance = timedelta(seconds=BOUNDARY_TOLERANCE_SECONDS)
+    # Az órabér dolgozónként és naponként oldódik fel az előzményből, ezért
+    # egy későbbi emelés nem írja át a régi műszakok költségét.
+    rates = RateResolver(db)
 
     # A csomagolt rendelések időszakonként, egy lekérdezésből.
     export_ids = [export.id for export in exports]
@@ -154,6 +171,12 @@ def build_intervals(db: Session, first: date, last: date) -> list[Interval]:
         if reason is None and _has_auto_closed_overlap(db, start, end, excluded):
             reason = UNCERTAIN_AUTO_CLOSED
 
+        napi_datum = local_date_of(start)
+        ora_dij = sum(
+            rates.resolve(employee_id, napi_datum)[0] + settings.overhead_huf_per_hour
+            for employee_id in employee_ids
+        )
+
         intervals.append(
             Interval(
                 start=start,
@@ -162,6 +185,7 @@ def build_intervals(db: Session, first: date, last: date) -> list[Interval]:
                 employee_ids=employee_ids,
                 uncertain_reason=reason,
                 orders=orders_by_export.get(current.id, []),
+                cost_per_hour=ora_dij,
             )
         )
     return intervals
@@ -177,6 +201,7 @@ class OrderDetail:
     item_count: int
     unit_count: int
     uncertain_reason: str | None
+    order_value: float | None = None
 
 
 @dataclass
@@ -194,6 +219,11 @@ class EfficiencyRow:
     units: int = 0
     sizes: dict[str, int] = field(default_factory=dict)
     details: list[OrderDetail] = field(default_factory=list)
+    intervals: list[Interval] = field(default_factory=list)
+    cost: int = 0
+    # A csomagok összértéke, ha az export tartalmaz árat. None, ha nincs:
+    # ilyenkor bevételt nem mutatunk, csak költséget.
+    revenue: float | None = None
 
     @property
     def label(self) -> str:
@@ -241,6 +271,62 @@ class EfficiencyRow:
     def size_share(self, bucket: str) -> float:
         return round(self.sizes.get(bucket, 0) / self.orders * 100, 1) if self.orders else 0.0
 
+    # ---- hatékonysági hányados ----
+    @property
+    def points(self) -> int:
+        """Munkapont: a három mérőszám súlyozott összege.
+
+        Nyersen nem adhatók össze, mert más nagyságrendűek. Egy csomag
+        elindítása a legdrágább, egy új terméksor közepesen, egy további
+        darab ugyanabból alig kerül munkába – ezt fejezik ki a súlyok.
+        """
+        return (
+            self.orders * settings.points_per_order
+            + self.items * settings.points_per_item
+            + self.units * settings.points_per_unit
+        )
+
+    @property
+    def points_per_hour(self) -> float | None:
+        """A hatékonysági hányados. Ez az egy szám hasonlítható össze."""
+        return self._per_hour(self.points)
+
+    # ---- pénz ----
+    @property
+    def has_revenue(self) -> bool:
+        return self.revenue is not None
+
+    @property
+    def profit(self) -> int | None:
+        """Bevétel mínusz költség. None, ha nincs ár az exportban."""
+        if self.revenue is None:
+            return None
+        return int(
+            Decimal(str(self.revenue)).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        ) - self.cost
+
+    @property
+    def revenue_rounded(self) -> int | None:
+        if self.revenue is None:
+            return None
+        return int(Decimal(str(self.revenue)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+    @property
+    def cost_per_order(self) -> int | None:
+        """Mennyibe került egy csomag. Ez ár nélkül is számolható."""
+        if not self.orders:
+            return None
+        return int(
+            (Decimal(self.cost) / Decimal(self.orders)).quantize(
+                Decimal("1"), rounding=ROUND_HALF_UP
+            )
+        )
+
+    @property
+    def profit_per_person(self) -> int | None:
+        value = self.profit
+        return None if value is None else int(round(value / self.people))
+
 
 def _row_key(interval: Interval) -> tuple[str, str]:
     if interval.uncertain:
@@ -271,6 +357,8 @@ def summarize(db: Session, intervals: list[Interval]) -> list[EfficiencyRow]:
             )
         row.seconds += interval.seconds
         row.interval_count += 1
+        row.cost += interval.cost
+        row.intervals.append(interval)
 
         for order in interval.orders:
             # Az eleve csomagoltként felbukkant rendelés nem köthető
@@ -284,6 +372,8 @@ def summarize(db: Session, intervals: list[Interval]) -> list[EfficiencyRow]:
             target.orders += 1
             target.items += order.item_count
             target.units += order.unit_count
+            if order.order_value is not None:
+                target.revenue = (target.revenue or 0.0) + order.order_value
             bucket = size_bucket(order.item_count)
             target.sizes[bucket] = target.sizes.get(bucket, 0) + 1
             target.details.append(
@@ -293,6 +383,7 @@ def summarize(db: Session, intervals: list[Interval]) -> list[EfficiencyRow]:
                     item_count=order.item_count,
                     unit_count=order.unit_count,
                     uncertain_reason=order.uncertain_reason,
+                    order_value=order.order_value,
                 )
             )
 
@@ -304,8 +395,67 @@ def summarize(db: Session, intervals: list[Interval]) -> list[EfficiencyRow]:
 
 
 @dataclass
+class ShiftGroup:
+    """Egy műszak (lokális nap) sorai.
+
+    Az időszak ahhoz a naphoz tartozik, amelyiken lezárult – ugyanaz a
+    szabály, mint a heti/havi nézetben, így a kettő mindig összeadódik.
+    """
+
+    local_date: date
+    rows: list[EfficiencyRow] = field(default_factory=list)
+
+    @property
+    def counted(self) -> list[EfficiencyRow]:
+        return [row for row in self.rows if row.kind in ("individual", "shared")]
+
+    @property
+    def extra(self) -> list[EfficiencyRow]:
+        return [row for row in self.rows if row.kind in ("nobody", "uncertain")]
+
+    @property
+    def seconds(self) -> int:
+        return sum(row.seconds for row in self.counted)
+
+    @property
+    def hours(self) -> float:
+        return round(self.seconds / 3600, 2)
+
+    @property
+    def orders(self) -> int:
+        return sum(row.orders for row in self.counted)
+
+    @property
+    def cost(self) -> int:
+        return sum(row.cost for row in self.counted)
+
+    @property
+    def revenue(self) -> int | None:
+        ertekek = [row.revenue_rounded for row in self.counted if row.revenue is not None]
+        return sum(ertekek) if ertekek else None
+
+    @property
+    def profit(self) -> int | None:
+        bevetel = self.revenue
+        return None if bevetel is None else bevetel - self.cost
+
+
+def group_by_shift(db: Session, intervals: list[Interval]) -> list[ShiftGroup]:
+    """Napi bontás: minden nap a saját soraival."""
+    naponkent: dict[date, list[Interval]] = {}
+    for interval in intervals:
+        naponkent.setdefault(local_date_of(interval.end), []).append(interval)
+
+    return [
+        ShiftGroup(local_date=nap, rows=summarize(db, naponkent[nap]))
+        for nap in sorted(naponkent, reverse=True)
+    ]
+
+
+@dataclass
 class EfficiencySummary:
     rows: list[EfficiencyRow] = field(default_factory=list)
+    shifts: list[ShiftGroup] = field(default_factory=list)
 
     @property
     def counted(self) -> list[EfficiencyRow]:
@@ -328,9 +478,30 @@ class EfficiencySummary:
     def total_hours(self) -> float:
         return round(self.total_seconds / 3600, 2)
 
+    @property
+    def total_cost(self) -> int:
+        return sum(row.cost for row in self.counted)
+
+    @property
+    def total_revenue(self) -> int | None:
+        ertekek = [row.revenue_rounded for row in self.counted if row.revenue is not None]
+        return sum(ertekek) if ertekek else None
+
+    @property
+    def total_profit(self) -> int | None:
+        bevetel = self.total_revenue
+        return None if bevetel is None else bevetel - self.total_cost
+
+    @property
+    def has_revenue(self) -> bool:
+        return self.total_revenue is not None
+
 
 def efficiency_for(db: Session, first: date, last: date) -> EfficiencySummary:
-    return EfficiencySummary(rows=summarize(db, build_intervals(db, first, last)))
+    intervals = build_intervals(db, first, last)
+    return EfficiencySummary(
+        rows=summarize(db, intervals), shifts=group_by_shift(db, intervals)
+    )
 
 
 # --------------------------------------------------------------------------
